@@ -1,11 +1,14 @@
-# Builds the installers and attaches them to a *draft* GitHub release.
+# Builds the installers and attaches them to a GitHub release.
 #
 # release-please.yml calls it once a release PR is merged, with the tag and
-# draft release it made. A tag pushed by hand runs it too, and makes the draft:
+# draft release it made. Once the installers are on the draft, it's published
+# and marked latest, so the in-app updater and install scripts pick it up.
+#
+# A tag pushed by hand runs it too, but only makes a draft, which you publish
+# on GitHub:
 #
 #   git tag v0.2.0 && git push origin v0.2.0
 #
-# Nothing is published until you open the draft on GitHub and press Publish.
 # Run it by hand (Actions > Release > Run workflow) to get the installers as
 # workflow artifacts without making a release; that build uses the version in
 # build/config.yml.
@@ -174,7 +177,7 @@ jobs:
             "${notes_args[@]}" \
             "${payloads[@]}"
           wails3 updater verify -manifest dist/manifest.json -publickey build/updater.pub -dir dist
-      - name: Attach to the draft release
+      - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
           FROM_RELEASE_PLEASE: ${{ inputs.tag }}
@@ -197,7 +200,9 @@ jobs:
                 gh release delete-asset "$TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes
               done
             gh release upload "$TAG" * --repo "$GITHUB_REPOSITORY"
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Tutortop ${TAG#v}"
+            # Published only now, so .../releases/latest/download/<name> never
+            # points at a release without its files.
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Tutortop ${TAG#v}" --draft=false --latest
           else
             # A tag pushed by hand has no release yet.
             gh release create "$TAG" * --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Tutortop ${TAG#v}"
