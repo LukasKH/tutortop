@@ -260,6 +260,30 @@ _, err = f.Write(b)
 return err
 ```
 
+Define a sentinel error (`var Err... = errors.New(...)`, or `err...` inside a package) or a custom error type ending in `Error` only when callers branch on it **(lint: errname)**. Wrap errors with `%w` and match them with `errors.Is` or `errors.As`, never with `==`, `switch`, or string checks on `err.Error()` **(lint: errorlint, pre-commit no-error-string-match)**. Errors that are only logged or shown to the user can stay plain `fmt.Errorf` values.
+
+```go
+// Good:
+var ErrEmptyInbox = errors.New("inbox is empty")
+
+if err := fetch(); err != nil {
+	return fmt.Errorf("syncing inbox: %w", err)
+}
+
+if errors.Is(err, ErrEmptyInbox) {
+	return nil
+}
+
+// Bad:
+if err := fetch(); err != nil {
+	return fmt.Errorf("syncing inbox: %v", err)
+}
+
+if err == ErrEmptyInbox || strings.Contains(err.Error(), "inbox is empty") {
+	return nil
+}
+```
+
 ### Struct literals
 
 Write a multi-line literal one field per line, each ending with a comma, and put the closing brace on its own line. A short comment after a field is fine.

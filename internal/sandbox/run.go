@@ -124,12 +124,12 @@ func (r *Runner) runOnce(ctx context.Context, job Job, files Files) (res Result,
 	res = Result{DurationMs: time.Since(start).Milliseconds()}
 	stdout := out.String()
 
-	switch context.Cause(runCtx) {
-	case errTimeout:
+	switch cause := context.Cause(runCtx); {
+	case errors.Is(cause, errTimeout):
 		res.Status = StatusError
 		res.Output = fmt.Sprintf("Timed out after %s. Look for an infinite loop or a blocked channel.", timeout)
 		return res, nil, false
-	case errTooMuchOutput:
+	case errors.Is(cause, errTooMuchOutput):
 		res.Status = StatusError
 		res.Output = "Your code printed more than 4 MB, so the run was stopped. Look for printing inside a loop."
 		return res, nil, false

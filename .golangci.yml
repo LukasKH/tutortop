@@ -8,6 +8,8 @@ linters:
     - unused
     # STYLEGUIDE.md, "Errors".
     - errcheck
+    - errorlint
+    - errname
     # STYLEGUIDE.md, "Control flow".
     - exhaustive
     - gocognit
