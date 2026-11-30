@@ -1,9 +1,8 @@
 # Keeps a release PR open with the next version and its changelog, worked out
 # from the Conventional Commits merged to main since the last release
 # (release-please-config.json). Merging that PR is how you release: it tags
-# the version, makes a draft GitHub release with the changelog, and builds the
-# installers into it (release.yml). Nothing is public until you open the draft
-# on GitHub and press Publish.
+# the version, makes a draft GitHub release with the changelog, builds the
+# installers into it, then publishes it as the latest release (release.yml).
 #
 # The release PR is opened with GITHUB_TOKEN, which starts no other workflow,
 # so CI doesn't run on it: it only changes version strings and CHANGELOG.md.
