@@ -245,14 +245,15 @@ The agent changes the app's state only through MCP tools, built on the [official
 `tools` in `internal/mcp/tools.go` lists every tool with the line its calls show as in the chat, if any, and the kinds of thread that get it:
 
 - Every kind gets `get_state` (`state.go`).
-- The chats (plan, task and lesson threads) also get `ask_user`, `set_icon` and `propose_curriculum` (`plan.go`), and `set_toolchain` (`toolchain.go`).
+- The chats (plan, task and lesson threads) also get `ask_user` (`plan.go`).
+- The plan also gets `set_icon` and `propose_curriculum` (`plan.go`), and `set_toolchain` (`toolchain.go`). Task and lesson chats don't change the plan, and every tool's definition costs its thread tokens on each turn, so a thread gets only the tools its role uses.
 - Writers also get `create_task` (`task.go`) and `create_lesson` (`lesson.go`), for their own objective only.
 
-Each tool is a `*mcpsdk.Tool` with its name and description, a handler method on `threadTools`, and its input and output types, kept together. The SDK derives the input schema from the input type's `json` and `jsonschema` tags and rejects calls that don't match it. A handler that returns an error sends the error's text back to the agent, which fixes its call and tries again. To add a tool:
+Each tool is a `*mcpsdk.Tool` with its name and description, a handler method on `threadTools`, and its input and output types, kept together. The SDK derives the input schema from the input type's `json` and `jsonschema` tags and rejects calls that don't match it. A handler that returns an error sends the error's text back to the agent, which fixes its call and tries again. `get_state` replies with JSON as text and has no output type: an output schema would cost every thread its size in tokens on each turn. To add a tool:
 
 1. The file of its area in `internal/mcp` (`plan.go`, `task.go`, ...; a new one for a new area): the `*mcpsdk.Tool` (its description is the agent's instructions for it), the input and output types, and the handler method on `threadTools`.
 2. `internal/mcp/tools.go`: a line in `tools` with the line the learner sees in the chat for each call ("Saved your notes"), or `hidden` if the calls are noise or show in their own UI, then the kinds that get it. A tool for the plan only is a line with `workspace.PlanKind`. Each thread's instructions list its tools from here, and the chat shows its calls by it (`mcp.ChatLine`).
-3. `internal/agent/threads/prompts/shared.md`, under "Tools from the `tutortop` MCP server": a line saying when to use it; the role prompts (`plan.md`, `writer.md`, ...) if one of them should call it at a set point.
+3. The role prompts (`plan.md`, `writer.md`, ...) if one of them should call it at a set point. Say how to use the tool in its description and its fields' `jsonschema` tags, and keep each rule in one place: the prompt or the schema, not both. `shared.md` lists each thread's tools by itself (`{{tools}}`).
 4. A test in `internal/mcp/tools_test.go` through `mcptest.Caller`, for what the handler checks beyond the schema.
 5. If a handler changes what the workspace screen shows, emit `workspace:changed` or its own event.
 
@@ -276,9 +277,9 @@ To add a built-in language:
 
 1. `internal/sandbox/builtins/<language>.yaml`, named after its `language`. Its Dockerfile installs the language, the test framework and a language server, like the others. Set `report` to how its test command reports results: `junit`, with the report in `/tmp/junit.xml`, or `go-json`. Set `cache` to a folder worth keeping between a workspace's runs, such as a compiler's cache.
 2. A framework that writes JUnit needs nothing more, as Python shows. One with its own format needs a `reportFormat` constant and its name in `reportFormats`, and a case for it in `Toolchain.script` (runs the tests), `parse` (reads the results) and `readable` (turns the output into text for the learner), tested on recorded output in `internal/sandbox` (see `TestRunGo` and `TestParseJUnit`).
-3. `internal/agent/threads/prompts/shared.md`, under "Language conventions": a line `- **<Name> <version>**: …` saying how its tasks are laid out. The prompts' lists of built-in languages (`{{builtins}}`) and `set_toolchain`'s description fill themselves in from `sandbox.BuiltinLanguages`.
-4. The `jsonschema` struct tags in `internal/mcp`, `internal/workspace` and `internal/sandbox` that list the other built-ins (such as `stateOutput.Toolchains` in `internal/mcp/state.go`): tags can't be filled in, so add the name by hand.
-5. Search the prompts for its name: `set_toolchain`'s line in `shared.md` gives R, Rust and JavaScript as examples of languages the app doesn't ship.
+3. `internal/agent/threads/prompts/writer.md`, under "Language conventions": a line `- **<Name> <version>**: …` saying how its tasks are laid out. The prompts' lists of built-in languages (`{{builtins}}`) and `set_toolchain`'s description fill themselves in from `sandbox.BuiltinLanguages`.
+4. The `jsonschema` struct tags in `internal/mcp`, `internal/workspace` and `internal/sandbox` that list the other built-ins (such as `Curriculum.Language` in `internal/workspace/curriculum.go`): tags can't be filled in, so add the name by hand.
+5. Search the prompts for its name: "Other languages" in `plan.md` gives R, Rust and JavaScript as examples of languages the app doesn't ship.
 6. `internal/workspace/icons.go`: a picture in `icons`, if there's none for it.
 7. Test fixtures, which fail until they're added: a file with a type error in `TestLanguageServers` (`internal/sandbox/lsp_test.go`), and the ReverseWords task in `words` (`internal/app/e2e_test.go`), which the benchmarks use.
 

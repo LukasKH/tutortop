@@ -13,18 +13,18 @@ import (
 	"github.com/LukasKH/tutortop/internal/workspace"
 )
 
-// A thread's tools decide what its agent can change: chats talk with the
-// learner and shape the plan, and only writers publish lessons and tasks.
+// A thread's tools decide what its agent can change: only the plan shapes
+// the plan, only writers publish lessons and tasks, and a task's or lesson's
+// chat can only read the state and ask the learner.
 func TestThreadsGetTheirKindsTools(t *testing.T) {
 	tt := newTools(t)
 	w := tt.create(t, "Go")
-	chat := []string{"ask_user", "get_state", "propose_curriculum", "set_icon", "set_toolchain"}
-	writer := []string{"create_lesson", "create_task", "get_state"}
+	tutor := []string{"ask_user", "get_state"}
 	for thread, want := range map[workspace.Thread][]string{
-		workspace.PlanThread:                   chat,
-		workspace.TaskThread("0001-some-task"): chat,
-		workspace.LessonThread("0001-x"):       chat,
-		workspace.WriterThread("go.errors"):    writer,
+		workspace.PlanThread:                   {"ask_user", "get_state", "propose_curriculum", "set_icon", "set_toolchain"},
+		workspace.TaskThread("0001-some-task"): tutor,
+		workspace.LessonThread("0001-x"):       tutor,
+		workspace.WriterThread("go.errors"):    {"create_lesson", "create_task", "get_state"},
 	} {
 		var got []string
 		for tool, err := range mcptest.Session(t, tt.url(w, thread)).Tools(context.Background(), nil) {

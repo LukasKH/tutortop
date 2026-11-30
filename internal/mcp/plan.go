@@ -11,17 +11,17 @@ import (
 )
 
 // The chats' tools for talking with the learner and shaping the plan: ask
-// them questions, pick the workspace's icon, propose a curriculum. The chats
-// are the plan, a task's and a lesson's.
+// them questions (every chat), pick the workspace's icon and propose a
+// curriculum (the plan only).
 
 var askUserTool = &mcpsdk.Tool{
 	Name:        "ask_user",
-	Description: "Show the learner 2-4 focused questions as a form in the app. End your turn after calling this; the answers arrive as the next user message.",
+	Description: "Show the learner 2-4 focused questions as a form. Use it instead of asking in prose. The app decides where the form shows, so don't say where; say something like \"I've sent you a few questions\". End your turn after calling this; the answers arrive as the next message.",
 }
 
 type askUserInput struct {
 	Intro     string               `json:"intro,omitempty" jsonschema:"one sentence shown above the questions"`
-	Questions []workspace.Question `json:"questions" jsonschema:"2-4 focused questions"`
+	Questions []workspace.Question `json:"questions"`
 }
 
 // askUser shows a form in this thread. The answers come back to this thread,
@@ -40,8 +40,8 @@ func (t *threadTools) askUser(_ context.Context, _ *mcpsdk.CallToolRequest, in a
 
 var setIconTool = &mcpsdk.Tool{
 	Name: "set_icon",
-	Description: "Pick the picture the app shows for this workspace on its card, in the curriculum and on lessons. " +
-		"Choose the language or tool the workspace centres on, else the glyph closest to the topic. One of: " + strings.Join(workspace.Icons(), ", ") + ".",
+	Description: "Set the workspace's picture: the language or tool it centres on, else the glyph closest to the topic. " +
+		"Call it once you know the topic while get_state shows no icon, and again if the plan changes direction. One of: " + strings.Join(workspace.Icons(), ", ") + ".",
 }
 
 type setIconInput struct {
@@ -58,7 +58,7 @@ func (t *threadTools) setIcon(_ context.Context, _ *mcpsdk.CallToolRequest, in s
 
 var proposeCurriculumTool = &mcpsdk.Tool{
 	Name:        "propose_curriculum",
-	Description: "Show a curriculum (new or revised) to the learner for approval. Every objective must be verifiable with unit tests. Keep ids of unchanged objectives so progress carries over. End your turn after calling this.",
+	Description: "Show a curriculum (new or revised) to the learner for approval; never write curriculum.yaml yourself. The app checks that every reference opens. Keep the ids of unchanged objectives so progress carries over. End your turn after calling this.",
 }
 
 // proposeCurriculum saves a proposal for the learner to approve. Approving
