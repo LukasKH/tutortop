@@ -3,15 +3,26 @@ default_install_hook_types: [pre-commit, pre-push, commit-msg]
 repos:
   - repo: local
     hooks:
-      # go vet's analyzers, Staticcheck, errcheck, exhaustive, gocognit, nestif,
-      # revive, embeddedstructfieldcheck and gofmt/goimports, configured in
-      # .golangci.yml.
+      # go vet's analyzers, Staticcheck, errcheck, errorlint, errname,
+      # exhaustive, gocognit, nestif, revive, embeddedstructfieldcheck and
+      # gofmt/goimports, configured in .golangci.yml.
       - id: golangci-lint
         name: Go vet and lint
         entry: golangci-lint run ./internal/...
         language: system
         pass_filenames: false
         files: '^(internal/|[^/]+\.go$|go\.(mod|sum)$|\.golangci\.yml$)'
+        stages: [pre-commit]
+
+      # STYLEGUIDE.md, "Errors": branch on sentinel errors or custom error
+      # types with errors.Is / errors.As, not by inspecting err.Error().
+      # Tests are excluded so they can assert on user-facing error text.
+      - id: no-error-string-match
+        name: Match errors with errors.Is/As, not err.Error()
+        entry: '^(?!\s*//).*(?:\.Error\(\)\s*[!=]=|[!=]=\s*[\w.]+\.Error\(\)|strings\.(?:Contains|ContainsAny|HasPrefix|HasSuffix|EqualFold|Compare)\([^;\n]*\.Error\(\)|\bMatchString\([^;\n]*\.Error\(\)|\bswitch\b[^;\n]*\.Error\(\))'
+        language: pygrep
+        types: [go]
+        exclude: '_test\.go$'
         stages: [pre-commit]
 
       # STYLEGUIDE.md, "Struct literals": &T{...}, not new(T). A regex can't

@@ -143,7 +143,7 @@ func (r *Runner) build(ctx context.Context, tc Toolchain) (uint64, error) {
 		cmd := r.command(ctx, "build", "-t", tc.Image, "-")
 		cmd.Stdin = strings.NewReader(tc.Dockerfile)
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return 0, fmt.Errorf("preparing the %s sandbox: %v\n%s", tc.Name, err, text.Tail(string(out), 1500))
+			return 0, fmt.Errorf("preparing the %s sandbox: %w\n%s", tc.Name, err, text.Tail(string(out), 1500))
 		}
 	}
 	r.mu.Lock()
