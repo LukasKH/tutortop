@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.11](https://github.com/LukasKH/tutortop/compare/v0.2.10...v0.2.11) (2026-11-30)
+
+
+### Performance Improvements
+
+* **mcp:** reduce tokens spent on thread tools and prompts ([#45](https://github.com/LukasKH/tutortop/issues/45)) ([db67766](https://github.com/LukasKH/tutortop/commit/db677668cc315b9cf3f370b9febef21ea04d363e))
+
 ## [0.2.10](https://github.com/LukasKH/tutortop/compare/v0.2.9...v0.2.10) (2026-11-27)
 
 
