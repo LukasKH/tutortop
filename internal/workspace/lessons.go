@@ -21,13 +21,13 @@ import (
 
 // LessonSpec is what the tutor submits through the create_lesson tool.
 type LessonSpec struct {
-	ObjectiveID   string         `json:"objectiveId" jsonschema:"id of the curriculum objective this lesson teaches"`
+	ObjectiveID   string         `json:"objectiveId" jsonschema:"the objective this lesson teaches"`
 	Title         string         `json:"title"`
-	Summary       string         `json:"summary" jsonschema:"one sentence: what the learner will be able to do after this lesson"`
-	Body          string         `json:"body" jsonschema:"markdown: the lesson, short enough to read in 5-10 minutes. Explain only the knowledge the objective's task needs, tied to the learner's mission, building from what they already know. Open each idea with a practical example on realistic data, then name the concept; explain in plain words first and define each technical term when it first appears. Use small headings, worked examples in code blocks, a small picture for each idea (call tree, structure tree, diff or mermaid diagram), and cite sources with links for claims. Start at the first section: the app shows the title and summary above the body, and primarySource and sources in the lesson's Sources tab, so don't repeat them. Don't solve the task."`
-	PrimarySource Source         `json:"primarySource" jsonschema:"the single best high-trust resource to read or watch next on this topic"`
-	Sources       []Source       `json:"sources" jsonschema:"1-8 pages you read and based this lesson and its quiz on, most of them from the sources the app gave you; the learner sees them in the lesson's Sources tab. Title them so the learner knows what they'll find"`
-	Quiz          []QuizQuestion `json:"quiz" jsonschema:"3-5 questions that make the learner recall and apply the lesson in realistic code or situations (retrieval practice), not recite definitions or recognise wording"`
+	Summary       string         `json:"summary" jsonschema:"one sentence: what the learner can do after it"`
+	Body          string         `json:"body" jsonschema:"markdown, from the first section on (no # title, Sources or Read next headings)"`
+	PrimarySource Source         `json:"primarySource" jsonschema:"the single best source to read or watch next"`
+	Sources       []Source       `json:"sources" jsonschema:"1-8 pages the lesson and quiz are based on"`
+	Quiz          []QuizQuestion `json:"quiz" jsonschema:"3-5 questions"`
 }
 
 // markdown is the lesson as a readable file in the workspace, quiz without answers.
@@ -53,9 +53,9 @@ func (s LessonSpec) markdown() string {
 
 type QuizQuestion struct {
 	Question    string   `json:"question" yaml:"question" jsonschema:"markdown; may include a code block"`
-	Options     []string `json:"options" yaml:"options" jsonschema:"3-4 plausible answers with the same number of words, so length and wording give nothing away"`
-	Answer      int      `json:"answer" yaml:"answer" jsonschema:"0-based index of the correct option; vary its position across questions"`
-	Explanation string   `json:"explanation" yaml:"explanation" jsonschema:"shown after answering: why the correct answer is right and what the tempting wrong ones get wrong"`
+	Options     []string `json:"options" yaml:"options" jsonschema:"3-4 options"`
+	Answer      int      `json:"answer" yaml:"answer" jsonschema:"0-based index of the correct option"`
+	Explanation string   `json:"explanation" yaml:"explanation" jsonschema:"shown after answering"`
 }
 
 // LessonInfo is lesson.yaml.

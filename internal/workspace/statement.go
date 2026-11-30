@@ -10,13 +10,13 @@ import (
 // step-by-step assignment telling the learner what to build, realistic usage
 // examples, and optional notes and background.
 type Statement struct {
-	Context    string    `json:"context" jsonschema:"2-3 plain sentences shown at the top: the real-world situation (why this code exists) and what's already set up in the starter file (e.g. 'Open job.go: the Job struct and Status constants are already defined for you.'). Name a part of their project only in a project-based track; otherwise describe a realistic situation without inventing an app."`
-	Task       string    `json:"task" jsonschema:"1-2 plain imperative sentences written to 'you' introducing the assignment, e.g. 'Complete the functions marked TODO in job.go so the worker can create jobs and check their state.'"`
-	Signature  string    `json:"signature,omitempty" jsonschema:"optional: the declaration(s) to implement, without a code fence. Include only for a 1-2 function task when it helps; leave out when the starter file already has multiple stubs named in steps."`
-	Steps      []string  `json:"steps" jsonschema:"1-5 actionable instructions written directly to the learner in plain, imperative language ('Complete NewJob to...', 'Implement CanRetry so it returns true when...'). Wrap every file, function, type, field, constant, and literal in backticks. Show concrete sample outputs instead of abstract placeholders like <ID>. Never write dry third-person spec assertions ('X returns Y when Z is equal to W')."`
-	Examples   []Example `json:"examples" jsonschema:"2-3 realistic usage examples showing how a caller uses the code and what comes back. Cover the normal case and an edge or error case, with realistic values (not foo or x)."`
-	Notes      []string  `json:"notes,omitempty" jsonschema:"optional short bullets in plain words for edge cases, input guarantees, or helpful tips (without giving away the solution), e.g. 'A zero-value Job{} should work safely without panicking.'"`
-	Background string    `json:"background,omitempty" jsonschema:"optional markdown: a short refresher on what this task needs that the objective's lesson didn't cover, with a worked example in a code block on a DIFFERENT problem. Leave out when the lesson covers it."`
+	Context    string    `json:"context" jsonschema:"2-3 sentences"`
+	Task       string    `json:"task" jsonschema:"1-2 sentences"`
+	Signature  string    `json:"signature,omitempty" jsonschema:"optional declaration(s), no code fence"`
+	Steps      []string  `json:"steps" jsonschema:"1-5 steps"`
+	Examples   []Example `json:"examples" jsonschema:"2-3 examples"`
+	Notes      []string  `json:"notes,omitempty" jsonschema:"optional"`
+	Background string    `json:"background,omitempty" jsonschema:"optional markdown with a code block"`
 }
 
 // Markdown renders the statement as the task's README.md.
@@ -80,9 +80,9 @@ func (s Statement) check(p *problems) {
 }
 
 type Example struct {
-	Title       string `json:"title,omitempty" jsonschema:"short plain label for the scenario, e.g. 'Creating a new job' or 'Failed job with retries left'"`
-	Code        string `json:"code" jsonschema:"a short realistic snippet in the task's language showing how a caller uses the code and what it returns (as comments), without a code fence"`
-	Explanation string `json:"explanation,omitempty" jsonschema:"optional plain sentence explaining why the result is what it is; leave out if the code already makes it obvious, and never just repeat the code"`
+	Title       string `json:"title,omitempty" jsonschema:"optional short label"`
+	Code        string `json:"code" jsonschema:"a caller's code with results as comments, no code fence"`
+	Explanation string `json:"explanation,omitempty" jsonschema:"optional"`
 }
 
 // indentStep indents continuation lines so multi-line steps (such as sub-bullets)

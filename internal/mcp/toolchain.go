@@ -13,28 +13,27 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// The chats' tool for setting up a language the app doesn't ship.
+// The plan's tool for setting up a language the app doesn't ship.
 
 var setToolchainTool = &mcpsdk.Tool{
 	Name: "set_toolchain",
-	Description: "Set up the sandbox for a language or tool the app doesn't ship (it ships " + text.List(sandbox.BuiltinLanguages()) + "), or change one you set up before, so the curriculum and tasks can use it. " +
-		"A built-in language with libraries its image lacks gets a toolchain of its own, under another id. " +
-		"The app builds the sandbox image (this can take several minutes) and runs the example's tests, which must all pass. Only then is the language saved. " +
+	Description: "Set up, or change, the sandbox for a language or tool the app doesn't ship (it ships " + text.List(sandbox.BuiltinLanguages()) + "), or for a built-in language with extra libraries under an id of its own. " +
+		"The app builds the image (this can take minutes) and runs the example, whose tests must all pass; only then is the language saved. " +
 		"If something fails, fix the toolchain using the report and call set_toolchain again. A language server that doesn't answer isn't a failure: the language is saved without it. " +
 		"Changing a language affects its existing tasks, so keep the test command compatible. " +
-		fmt.Sprintf("A check gets %d MB of memory and %d seconds for its tests. Raise memory_mb (up to %d) or timeout_seconds (up to %d) when the tools need it, and only as far as they need, because the learner waits for every check. "+
+		fmt.Sprintf("A check gets %d MB of memory and %d seconds for its tests. Raise memoryMb (up to %d) or timeoutSeconds (up to %d) only as far as the tools need, because the learner waits for every check. "+
 			"A tool that crashes without a clear error has often run out of memory.",
 			sandbox.DefaultMemoryMB, int(sandbox.DefaultTimeout.Seconds()), sandbox.MaxMemoryMB, int(sandbox.MaxTimeout.Seconds())),
 }
 
 type setToolchainInput struct {
 	Toolchain sandbox.ToolchainSpec `json:"toolchain"`
-	Example   toolchainExample      `json:"example" jsonschema:"a tiny solution and test file that must pass, to prove the setup works end to end"`
+	Example   toolchainExample      `json:"example" jsonschema:"a tiny solution and test that must pass"`
 }
 
 type toolchainExample struct {
 	Solution sandbox.Files `json:"solution" jsonschema:"filename -> content"`
-	Tests    sandbox.Files `json:"tests" jsonschema:"filename -> content; at least one file matching test_files"`
+	Tests    sandbox.Files `json:"tests" jsonschema:"filename -> content, named to match testFiles"`
 }
 
 // setToolchain saves a language only once its example passes in the sandbox.

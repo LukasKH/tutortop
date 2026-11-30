@@ -14,7 +14,7 @@ import (
 // It holds no progress; that is derived from attempts, so the agent can't fake it.
 type Curriculum struct {
 	Revision     int          `yaml:"revision" json:"revision,omitempty" jsonschema:"set by the app; leave out"`
-	Language     string       `yaml:"language" json:"language" jsonschema:"default language for tasks: go, python, or one you set up with set_toolchain"`
+	Language     string       `yaml:"language" json:"language" jsonschema:"default task language: go, python or a set_toolchain id"`
 	TaskDefaults TaskDefaults `yaml:"task_defaults" json:"taskDefaults,omitempty"`
 	Modules      []Module     `yaml:"modules" json:"modules"`
 }
@@ -135,8 +135,8 @@ func readCurriculum(p string) (*Curriculum, error) {
 }
 
 type TaskDefaults struct {
-	Size  TaskSize  `yaml:"size" json:"size,omitempty" jsonschema:"small (~10 min), medium (~25 min) or large (~60 min)"`
-	Shape TaskShape `yaml:"shape" json:"shape,omitempty" jsonschema:"kata (a standalone exercise for each concept) or project (self-contained tasks that each build one component of a project the learner chose)"`
+	Size  TaskSize  `yaml:"size" json:"size,omitempty" jsonschema:"small, medium or large"`
+	Shape TaskShape `yaml:"shape" json:"shape,omitempty" jsonschema:"kata or project"`
 }
 
 // validate fills the defaults and adds what's wrong to p.
@@ -189,11 +189,11 @@ func (s TaskShape) valid() bool {
 }
 
 type Module struct {
-	ID    string `yaml:"id" json:"id" jsonschema:"short kebab-case id, e.g. basics"`
+	ID    string `yaml:"id" json:"id" jsonschema:"kebab-case, e.g. basics"`
 	Title string `yaml:"title" json:"title"`
 	// References are where the module's content comes from, like the
 	// sources a school course lists, so the learner can read the originals.
-	References []Source    `yaml:"references,omitempty" json:"references,omitempty" jsonschema:"1-4 official documentation pages, specifications or primary sources this module is based on, each a page you have read; the app checks every link opens. Title them so the learner knows what they'll find, e.g. 'Go blog: Working with Errors in Go 1.13'"`
+	References []Source    `yaml:"references,omitempty" json:"references,omitempty" jsonschema:"1-4 official pages the module is based on"`
 	Objectives []Objective `yaml:"objectives" json:"objectives"`
 }
 
@@ -244,11 +244,11 @@ func (s Source) check() string {
 }
 
 type Objective struct {
-	ID string `yaml:"id" json:"id" jsonschema:"dotted id, e.g. go.errors.wrap"`
+	ID string `yaml:"id" json:"id" jsonschema:"dotted, e.g. go.errors.wrap"`
 	// Name is the objective in the curriculum menu; Title is the full goal.
-	Name     string `yaml:"name,omitempty" json:"name,omitempty" jsonschema:"2-4 words shown in the curriculum menu, like a chapter heading: 'Wrapping errors'"`
-	Title    string `yaml:"title" json:"title" jsonschema:"the full goal tests can prove, in plain practical words: 'Return wrapped errors that callers can inspect with errors.Is'"`
-	Verify   string `yaml:"verify,omitempty" json:"verify,omitempty" jsonschema:"how tasks for this objective are checked; only 'tests' is supported for now"`
+	Name     string `yaml:"name,omitempty" json:"name,omitempty" jsonschema:"menu label"`
+	Title    string `yaml:"title" json:"title" jsonschema:"the full goal the tests prove"`
+	Verify   string `yaml:"verify,omitempty" json:"verify,omitempty" jsonschema:"only 'tests' for now"`
 	Language string `yaml:"language,omitempty" json:"language,omitempty" jsonschema:"overrides the curriculum language"`
 }
 

@@ -85,16 +85,16 @@ func (tc Toolchain) IsTestFile(name string) bool {
 // set_toolchain. The tutor's test command must write a JUnit XML report,
 // which nearly every test framework can do, so one parser covers them all.
 type ToolchainSpec struct {
-	Language       string   `yaml:"language" json:"language" jsonschema:"short lowercase id used in the curriculum, e.g. r; not a language the app ships"`
+	Language       string   `yaml:"language" json:"language" jsonschema:"lowercase id used in the curriculum, e.g. r; not a built-in"`
 	Name           string   `yaml:"name" json:"name" jsonschema:"shown to the learner, e.g. R"`
-	EditorLanguage string   `yaml:"editor_language" json:"editorLanguage" jsonschema:"Monaco editor language id for syntax highlighting, e.g. r, rust, javascript, typescript, java, cpp, csharp, ruby, sql; plaintext if none fits"`
-	Dockerfile     string   `yaml:"dockerfile" json:"dockerfile" jsonschema:"Dockerfile for the sandbox image, FROM an official image by its full name, e.g. docker.io/library/node:24-alpine (Podman refuses short names). Install the language, the test framework, any libraries tasks need and the language server, system-wide. The app appends lines that create /work and switch to user 1000 with HOME=/home/runner. Tests run there with no network."`
-	TestCommand    string   `yaml:"test_command" json:"testCommand" jsonschema:"shell command run in /work (the task files) that runs every test file and writes a JUnit XML report to /tmp/junit.xml. It must write the report even when tests fail. Build errors may leave it out. The app stops it once it runs well past timeout_seconds."`
-	TestFiles      string   `yaml:"test_files" json:"testFiles" jsonschema:"glob matching the base name of test files, e.g. test-*.R or *.test.js; the test framework must find files named this way"`
-	LanguageServer []string `yaml:"language_server,omitempty" json:"languageServer,omitempty" jsonschema:"optional command (argv) that runs a language server over stdio in /work, installed in the image, for completions and errors in the editor, e.g. [\"R\", \"--slave\", \"-e\", \"languageserver::run()\"]. If it doesn't answer, the language is saved without it."`
-	ExtraFiles     Files    `yaml:"extra_files,omitempty" json:"extraFiles,omitempty" jsonschema:"optional files written next to every task's files, e.g. a package.json or Cargo.toml"`
-	MemoryMB       int      `yaml:"memory_mb,omitempty" json:"memoryMb,omitempty" jsonschema:"optional memory a check may use, in MB; the default and the maximum are in the tool's description"`
-	TimeoutSeconds int      `yaml:"timeout_seconds,omitempty" json:"timeoutSeconds,omitempty" jsonschema:"optional seconds a check's tests may take; the default and the maximum are in the tool's description"`
+	EditorLanguage string   `yaml:"editor_language" json:"editorLanguage" jsonschema:"Monaco language id, e.g. r, rust, javascript, typescript, java, cpp, csharp, ruby, sql; plaintext if none fits"`
+	Dockerfile     string   `yaml:"dockerfile" json:"dockerfile" jsonschema:"for the sandbox image"`
+	TestCommand    string   `yaml:"test_command" json:"testCommand" jsonschema:"shell command run in /work, the task's files"`
+	TestFiles      string   `yaml:"test_files" json:"testFiles" jsonschema:"glob for test file base names, e.g. test-*.R"`
+	LanguageServer []string `yaml:"language_server,omitempty" json:"languageServer,omitempty" jsonschema:"optional argv of an LSP server over stdio, e.g. [\"rust-analyzer\"]"`
+	ExtraFiles     Files    `yaml:"extra_files,omitempty" json:"extraFiles,omitempty" jsonschema:"optional files added to every task, e.g. package.json"`
+	MemoryMB       int      `yaml:"memory_mb,omitempty" json:"memoryMb,omitempty" jsonschema:"optional; see the tool's description"`
+	TimeoutSeconds int      `yaml:"timeout_seconds,omitempty" json:"timeoutSeconds,omitempty" jsonschema:"optional; see the tool's description"`
 
 	// The fields below tune the built-in languages. set_toolchain's schema
 	// leaves them out, so the tutor's languages report JUnit and keep no

@@ -42,9 +42,10 @@ func PreparingLine(tool string) string {
 
 // tools lists every tool, the line its calls show as in the chat, the line
 // shown while the agent writes a long call to it, and the kinds of thread
-// that get it. Chats (the plan, a task's, a lesson's) talk with the learner
-// and shape the plan. Only an objective's writer publishes its lesson and
-// task, so the chats stay about the learner.
+// that get it. Only the plan shapes the plan, and only an objective's writer
+// publishes its lesson and task, so a task's or lesson's chat stays about the
+// learner. Each tool a thread gets costs tokens on every turn, so a thread
+// gets only the tools its role uses.
 //
 // Most calls are hidden: reading the state is noise, and the others show in
 // their own UI (the questions form, the icon, the proposal screen). Writers
@@ -52,10 +53,10 @@ func PreparingLine(tool string) string {
 var tools = []threadTool{
 	toolFor(getStateTool, (*threadTools).getState, hidden, "", workspace.PlanKind, workspace.TaskKind, workspace.LessonKind, workspace.WriterKind),
 	toolFor(askUserTool, (*threadTools).askUser, hidden, "Writing questions for you", workspace.PlanKind, workspace.TaskKind, workspace.LessonKind),
-	toolFor(setIconTool, (*threadTools).setIcon, hidden, "", workspace.PlanKind, workspace.TaskKind, workspace.LessonKind),
-	toolFor(proposeCurriculumTool, (*threadTools).proposeCurriculum, hidden, "Drafting your plan", workspace.PlanKind, workspace.TaskKind, workspace.LessonKind),
+	toolFor(setIconTool, (*threadTools).setIcon, hidden, "", workspace.PlanKind),
+	toolFor(proposeCurriculumTool, (*threadTools).proposeCurriculum, hidden, "Drafting your plan", workspace.PlanKind),
 	// The title Claude Code and Codex give the call, as it has always shown.
-	toolFor(setToolchainTool, (*threadTools).setToolchain, "tutortop · set_toolchain", "", workspace.PlanKind, workspace.TaskKind, workspace.LessonKind),
+	toolFor(setToolchainTool, (*threadTools).setToolchain, "tutortop · set_toolchain", "", workspace.PlanKind),
 	toolFor(createTaskTool, (*threadTools).createTask, hidden, "Writing the exercise", workspace.WriterKind),
 	toolFor(createLessonTool, (*threadTools).createLesson, hidden, "Writing the lesson", workspace.WriterKind),
 }
