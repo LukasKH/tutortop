@@ -20,6 +20,7 @@ import (
 
 const (
 	pingTimeout         = 5 * time.Second
+	cmdWaitDelay        = 5 * time.Second
 	defaultStartPoll    = 1500 * time.Millisecond
 	defaultStartTimeout = 2 * time.Minute
 )
@@ -95,7 +96,9 @@ func (r *Runner) waitIfBooting(ctx context.Context) error {
 func (r *Runner) ping(ctx context.Context) (string, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
-	out, err := r.command(probeCtx, "version", "--format", "{{.Server.Version}}").CombinedOutput()
+	cmd := r.command(probeCtx, "version", "--format", "{{.Server.Version}}")
+	cmd.WaitDelay = cmdWaitDelay
+	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -383,9 +386,7 @@ func shouldStartDesktop(ctx context.Context, engine Engine) bool {
 func dockerContext(ctx context.Context, engine Engine) string {
 	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, string(engine), "context", "show")
-	subproc.HideWindow(cmd)
-	out, err := cmd.Output()
+	out, err := desktopCommand(ctx, string(engine), "context", "show").Output()
 	if err != nil {
 		return ""
 	}
@@ -407,9 +408,7 @@ func isDesktopContext(goos, name string) bool {
 func hasDesktopCLI(ctx context.Context, engine Engine) bool {
 	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, string(engine), "info", "--format", "{{range .ClientInfo.Plugins}}{{.Name}}\n{{end}}")
-	subproc.HideWindow(cmd)
-	out, _ := cmd.Output() // ignore exit code: older CLIs may still print ClientInfo when the daemon is down
+	out, _ := desktopCommand(ctx, string(engine), "info", "--format", "{{range .ClientInfo.Plugins}}{{.Name}}\n{{end}}").Output() // ignore exit code: older CLIs may still print ClientInfo when the daemon is down
 	return slices.Contains(strings.Fields(string(out)), "desktop")
 }
 
@@ -420,9 +419,7 @@ func runDesktopCLIStart(ctx context.Context, engine Engine) error {
 		// `--timeout` takes plain integer seconds (strconv.Atoi), not a duration string.
 		args = append(args, "--timeout", strconv.Itoa(secs))
 	}
-	cmd := exec.CommandContext(ctx, string(engine), args...)
-	subproc.HideWindow(cmd)
-	out, err := cmd.CombinedOutput()
+	out, err := desktopCommand(ctx, string(engine), args...).CombinedOutput()
 	if err != nil {
 		if msg := strings.TrimSpace(string(out)); msg != "" {
 			return fmt.Errorf("%s: %w", msg, err)
@@ -469,13 +466,13 @@ func launchDesktopApp(ctx context.Context, engine Engine) error {
 		launchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		// -g keeps Tutortop in front; -j starts Docker Desktop hidden.
-		return exec.CommandContext(launchCtx, "open", "-j", "-g", "-a", app).Run()
+		return desktopCommand(launchCtx, "open", "-j", "-g", "-a", app).Run()
 	case "linux":
 		launchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		// --no-block queues activation and returns at once; readiness is
 		// tracked by the bounded ping loop so startup can never hang.
-		return exec.CommandContext(launchCtx, "systemctl", "--user", "start", "--no-block", "docker-desktop.service").Run()
+		return desktopCommand(launchCtx, "systemctl", "--user", "start", "--no-block", "docker-desktop.service").Run()
 	default:
 		return errors.New("auto-starting Docker Desktop isn't supported on this OS")
 	}
@@ -484,7 +481,17 @@ func launchDesktopApp(ctx context.Context, engine Engine) error {
 func hasDesktopSystemdUnit(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, pingTimeout)
 	defer cancel()
-	return exec.CommandContext(ctx, "systemctl", "--user", "cat", "docker-desktop.service").Run() == nil
+	return desktopCommand(ctx, "systemctl", "--user", "cat", "docker-desktop.service").Run() == nil
+}
+
+// desktopCommand builds a subprocess bounded by WaitDelay so a spawned child
+// that inherits stdout/stderr pipes can't hang Output/CombinedOutput forever
+// after ctx cancels.
+func desktopCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = cmdWaitDelay
+	subproc.HideWindow(cmd)
+	return cmd
 }
 
 func findDockerDesktopExe(engine Engine) string {
