@@ -79,13 +79,15 @@ func (s *Service) Environment() Environment {
 		path, err := exec.LookPath(prefs.binary(p))
 		env.Providers = append(env.Providers, ProviderStatus{ID: string(p.ID), Name: p.Name, Binary: p.Binary, Installed: err == nil, Path: path})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if s.runner.WaitStarting(ctx) {
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelWait()
+	if s.runner.WaitStarting(waitCtx) {
 		env.SandboxStarting = true
 		return env
 	}
-	if err := s.runner.Available(ctx); err != nil {
+	availCtx, cancelAvail := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelAvail()
+	if err := s.runner.Available(availCtx); err != nil {
 		env.SandboxHint = err.Error()
 	} else {
 		env.SandboxOK = true

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -110,14 +111,16 @@ type desktopStarter struct {
 	active   *bootAttempt
 	starting bool
 	onChange func()
+	onWait   func() // test hook invoked once waitIfActive joins an active attempt
 }
 
 type bootAttempt struct {
 	preflightDone chan struct{}
 	done          chan struct{}
 
-	started bool
-	err     error
+	reportedStarting bool // waitStarting timed out during preflight and reported starting
+	started          bool
+	err              error
 }
 
 func newDesktopStarter(r *Runner, launcher desktopLauncher) *desktopStarter {
@@ -140,20 +143,34 @@ func (d *desktopStarter) waitStarting(ctx context.Context) bool {
 	}
 	select {
 	case <-b.preflightDone:
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.starting
 	case <-ctx.Done():
-		return false
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.active != b {
+			return false
+		}
+		// Preflight is still running; keep reporting starting so callers don't
+		// flash a setup warning, and notify when this attempt finishes.
+		if !d.starting {
+			b.reportedStarting = true
+		}
+		return true
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.starting
 }
 
 func (d *desktopStarter) waitIfActive(ctx context.Context) error {
 	d.mu.Lock()
 	b := d.active
+	onWait := d.onWait
 	d.mu.Unlock()
 	if b == nil {
 		return nil
+	}
+	if onWait != nil {
+		onWait()
 	}
 	_, err := waitBoot(ctx, b)
 	return err
@@ -221,6 +238,7 @@ func (d *desktopStarter) enterStarting(b *bootAttempt) {
 func (d *desktopStarter) finish(b *bootAttempt, err error) {
 	d.mu.Lock()
 	wasStarting := d.starting
+	shouldNotify := wasStarting || b.reportedStarting
 	b.started = wasStarting && err == nil
 	b.err = err
 	d.starting = false
@@ -233,7 +251,7 @@ func (d *desktopStarter) finish(b *bootAttempt, err error) {
 	close(b.done)
 	fn := d.onChange
 	d.mu.Unlock()
-	if wasStarting && fn != nil {
+	if shouldNotify && fn != nil {
 		fn()
 	}
 }
@@ -399,7 +417,8 @@ func runDesktopCLIStart(ctx context.Context, engine Engine) error {
 	args := []string{"desktop", "start"}
 	if deadline, ok := ctx.Deadline(); ok {
 		secs := max(1, int(time.Until(deadline).Seconds()))
-		args = append(args, "--timeout", fmt.Sprintf("%ds", secs))
+		// `--timeout` takes plain integer seconds (strconv.Atoi), not a duration string.
+		args = append(args, "--timeout", strconv.Itoa(secs))
 	}
 	cmd := exec.CommandContext(ctx, string(engine), args...)
 	subproc.HideWindow(cmd)
@@ -469,6 +488,7 @@ func hasDesktopSystemdUnit(ctx context.Context) bool {
 }
 
 func findDockerDesktopExe(engine Engine) string {
+	// Ignore LookPath errors: fall back to standard install locations when the CLI isn't on PATH.
 	dockerPath, _ := exec.LookPath(string(engine))
 	return firstExistingFile(dockerDesktopExeCandidates(dockerPath, os.Getenv("ProgramFiles"), os.Getenv("LOCALAPPDATA")))
 }
@@ -490,6 +510,7 @@ func dockerDesktopExeCandidates(dockerPath, programFiles, localAppData string) [
 }
 
 func findDockerApp() string {
+	// Ignore UserHomeDir errors: still check /Applications when home can't be resolved.
 	home, _ := os.UserHomeDir()
 	return firstExistingDir(dockerAppCandidates(home))
 }

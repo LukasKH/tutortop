@@ -3,9 +3,12 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,61 +16,35 @@ import (
 	"time"
 )
 
-type fakeDesktopLauncher struct {
-	canStart func(context.Context, Engine) desktopLaunchMode
-	launch   func(context.Context, Engine, desktopLaunchMode) error
-	launches atomic.Int32
-}
+const fakeEngineEnv = "TUTORTOP_FAKE_ENGINE_DIR"
 
-func (f *fakeDesktopLauncher) CanStart(ctx context.Context, engine Engine) desktopLaunchMode {
-	if f.canStart == nil {
-		return launchNone
+func TestMain(m *testing.M) {
+	if dir := os.Getenv(fakeEngineEnv); dir != "" {
+		os.Exit(runFakeEngine(dir, os.Args[1:]))
 	}
-	return f.canStart(ctx, engine)
-}
-
-func (f *fakeDesktopLauncher) Launch(ctx context.Context, engine Engine, mode desktopLaunchMode) error {
-	f.launches.Add(1)
-	if f.launch == nil {
-		return nil
-	}
-	return f.launch(ctx, engine, mode)
-}
-
-func newDesktopTestRunner(t *testing.T, script string, launcher desktopLauncher, timeout time.Duration) *Runner {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake engine is a shell script")
-	}
-	engine := filepath.Join(t.TempDir(), "engine")
-	if err := os.WriteFile(engine, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	r := &Runner{Engine: Engine(engine), prepared: map[string]uint64{}}
-	d := newDesktopStarter(r, launcher)
-	d.pollInterval = 10 * time.Millisecond
-	d.startTimeout = timeout
-	r.desktop = d
-	return r
+	os.Exit(m.Run())
 }
 
 // Concurrent callers share one Docker Desktop boot, an already-canceled or
 // mid-boot canceling caller doesn't disrupt it, OnStartingChange fires on start
 // and finish, and once ready EnsureRunning skips launching.
 func TestEnsureRunningSharesStartup(t *testing.T) {
-	ready := filepath.Join(t.TempDir(), "ready")
-	script := "#!/bin/sh\nif [ \"$1\" = version ] && [ -f '" + ready + "' ]; then echo 27.0; exit 0; fi\necho stopped >&2; exit 1\n"
-
 	launched, release := make(chan struct{}), make(chan struct{})
+	var eng *fakeDesktopEngine
 	launcher := &fakeDesktopLauncher{
 		canStart: func(context.Context, Engine) desktopLaunchMode { return launchDetached },
 		launch: func(context.Context, Engine, desktopLaunchMode) error {
 			close(launched)
-			go func() { <-release; _ = os.WriteFile(ready, nil, 0o644) }()
+			go func() {
+				<-release
+				// Ready signal failure would surface as EnsureRunning timing out.
+				_ = eng.markReady()
+			}()
 			return nil
 		},
 	}
-	r := newDesktopTestRunner(t, script, launcher, 5*time.Second)
+	r, e := newDesktopTestRunner(t, launcher, 5*time.Second)
+	eng = e
 
 	// An already-canceled context returns at once without touching the launcher.
 	canceled, cancel := context.WithCancel(t.Context())
@@ -131,7 +108,10 @@ func TestBackgroundBootPreflightAndFailure(t *testing.T) {
 			return errors.New("boot failed")
 		},
 	}
-	r := newDesktopTestRunner(t, "#!/bin/sh\necho stopped >&2; exit 1\n", launcher, 5*time.Second)
+	r, _ := newDesktopTestRunner(t, launcher, 5*time.Second)
+
+	prepareJoined := make(chan struct{})
+	r.desktop.onWait = func() { close(prepareJoined) }
 
 	wait := r.StartBackground()
 	<-inPreflight
@@ -151,10 +131,10 @@ func TestBackgroundBootPreflightAndFailure(t *testing.T) {
 	<-inBoot
 	prepErr := make(chan error, 1)
 	go func() { prepErr <- r.Prepare(t.Context(), builtins["go"]) }()
-	time.Sleep(20 * time.Millisecond) // let Prepare join waitIfBooting
+	<-prepareJoined
 
 	close(failBoot)
-	_ = wait()
+	_ = wait() // boot failure is asserted via the waiting Prepare call below
 	if err := <-prepErr; err == nil || !strings.Contains(err.Error(), "boot failed") {
 		t.Fatalf("Prepare = %v, want boot failure", err)
 	}
@@ -164,10 +144,8 @@ func TestBackgroundBootPreflightAndFailure(t *testing.T) {
 }
 
 func TestEnsureRunningModes(t *testing.T) {
-	const stopped = "#!/bin/sh\necho stopped >&2; exit 1\n"
-
 	t.Run("not installed fails fast", func(t *testing.T) {
-		r := newDesktopTestRunner(t, stopped, &fakeDesktopLauncher{}, 10*time.Second)
+		r, _ := newDesktopTestRunner(t, &fakeDesktopLauncher{}, 10*time.Second)
 		changed := false
 		r.OnStartingChange(func() { changed = true })
 		start := time.Now()
@@ -181,7 +159,7 @@ func TestEnsureRunningModes(t *testing.T) {
 			canStart: func(context.Context, Engine) desktopLaunchMode { return launchBlocking },
 			launch:   func(context.Context, Engine, desktopLaunchMode) error { return errors.New("WSL crashed") },
 		}
-		r := newDesktopTestRunner(t, stopped, launcher, 10*time.Second)
+		r, _ := newDesktopTestRunner(t, launcher, 10*time.Second)
 		start := time.Now()
 		err := r.EnsureRunning(t.Context())
 		if err == nil || !strings.Contains(err.Error(), "WSL crashed") || time.Since(start) > 2*time.Second {
@@ -190,19 +168,20 @@ func TestEnsureRunningModes(t *testing.T) {
 	})
 
 	t.Run("blocking CLI returns when ping succeeds first", func(t *testing.T) {
-		ready := filepath.Join(t.TempDir(), "ready")
-		script := "#!/bin/sh\nif [ \"$1\" = version ] && [ -f '" + ready + "' ]; then echo 27.0; exit 0; fi\nexit 1\n"
 		canceled := make(chan struct{})
+		var eng *fakeDesktopEngine
 		launcher := &fakeDesktopLauncher{
 			canStart: func(context.Context, Engine) desktopLaunchMode { return launchBlocking },
 			launch: func(ctx context.Context, _ Engine, _ desktopLaunchMode) error {
-				_ = os.WriteFile(ready, nil, 0o644)
+				// Ready signal failure would surface as EnsureRunning timing out.
+				_ = eng.markReady()
 				<-ctx.Done()
 				close(canceled)
 				return ctx.Err()
 			},
 		}
-		r := newDesktopTestRunner(t, script, launcher, 5*time.Second)
+		r, e := newDesktopTestRunner(t, launcher, 5*time.Second)
+		eng = e
 		if err := r.EnsureRunning(t.Context()); err != nil {
 			t.Fatalf("EnsureRunning: %v", err)
 		}
@@ -217,52 +196,116 @@ func TestEnsureRunningModes(t *testing.T) {
 		launcher := &fakeDesktopLauncher{
 			canStart: func(context.Context, Engine) desktopLaunchMode { return launchDetached },
 		}
-		r := newDesktopTestRunner(t, stopped, launcher, 60*time.Millisecond)
+		r, _ := newDesktopTestRunner(t, launcher, 60*time.Millisecond)
 		if err := r.EnsureRunning(t.Context()); err == nil || r.WaitStarting(t.Context()) {
 			t.Fatalf("err=%v starting=%v", err, r.WaitStarting(t.Context()))
 		}
 	})
+
+	t.Run("preflight timeout reports starting and notifies on finish", func(t *testing.T) {
+		inPreflight, allowPreflight := make(chan struct{}), make(chan struct{})
+		launcher := &fakeDesktopLauncher{
+			canStart: func(context.Context, Engine) desktopLaunchMode {
+				close(inPreflight)
+				<-allowPreflight
+				return launchNone
+			},
+		}
+		r, _ := newDesktopTestRunner(t, launcher, 5*time.Second)
+		notified := make(chan struct{}, 1)
+		r.OnStartingChange(func() { notified <- struct{}{} })
+
+		wait := r.StartBackground()
+		<-inPreflight
+
+		waitCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		if !r.WaitStarting(waitCtx) {
+			t.Fatal("WaitStarting = false when context expired during preflight, want true")
+		}
+
+		close(allowPreflight)
+		_ = wait() // launchNone always returns an unreachable hint
+		select {
+		case <-notified:
+		case <-time.After(time.Second):
+			t.Fatal("OnStartingChange was not called when preflight finished")
+		}
+		if r.WaitStarting(t.Context()) {
+			t.Fatal("WaitStarting = true after preflight finished")
+		}
+	})
+}
+
+func TestRunDesktopCLIStart(t *testing.T) {
+	r, eng := newDesktopTestRunner(t, nil, 5*time.Second)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	if err := runDesktopCLIStart(ctx, r.Engine); err != nil {
+		t.Fatalf("runDesktopCLIStart with deadline: %v", err)
+	}
+	if err := runDesktopCLIStart(t.Context(), r.Engine); err != nil {
+		t.Fatalf("runDesktopCLIStart without deadline: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(eng.calls(t)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d calls %q, want 2", len(lines), lines)
+	}
+	fields := strings.Fields(lines[0])
+	if len(fields) != 4 || !slices.Equal(fields[:3], []string{"desktop", "start", "--timeout"}) {
+		t.Fatalf("with deadline args = %q, want [desktop start --timeout <secs>]", fields)
+	}
+	if secs, err := strconv.Atoi(fields[3]); err != nil || secs < 1 || secs > 45 {
+		t.Fatalf("--timeout = %q (err=%v), want integer seconds in [1, 45]", fields[3], err)
+	}
+	if lines[1] != "desktop start" {
+		t.Fatalf("without deadline args = %q, want %q", lines[1], "desktop start")
+	}
+
+	if err := os.WriteFile(filepath.Join(eng.dir, "desktop-fail"), []byte("WSL not ready\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runDesktopCLIStart(t.Context(), r.Engine); err == nil || !strings.Contains(err.Error(), "WSL not ready") {
+		t.Fatalf("failed CLI err = %v, want stderr message", err)
+	}
 }
 
 // If Docker Desktop closes after an image was prepared, Run restarts it, finds
 // the image still present without rebuilding, and retries the check.
 func TestRunAutoStartsStoppedDesktop(t *testing.T) {
-	dir := t.TempDir()
-	log, running := filepath.Join(dir, "calls"), filepath.Join(dir, "running")
-	script := `#!/bin/sh
-echo "$1 $2" >> '` + log + `'
-if [ ! -f '` + running + `' ]; then [ "$1" = run ] && cat >/dev/null; exit 1; fi
-case "$1" in
-version) echo 27.0 ;;
-image)   exit 0 ;;
-run)     cat >/dev/null; printf '{"Action":"pass","Package":"task","Test":"TestOK"}\n' ;;
-esac
-`
-	if err := os.WriteFile(running, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	var eng *fakeDesktopEngine
 	launcher := &fakeDesktopLauncher{
 		canStart: func(context.Context, Engine) desktopLaunchMode { return launchDetached },
 		launch: func(context.Context, Engine, desktopLaunchMode) error {
-			go func() { time.Sleep(20 * time.Millisecond); _ = os.WriteFile(running, nil, 0o644) }()
+			go func() {
+				time.Sleep(20 * time.Millisecond)
+				// Ready signal failure would surface as Run failing.
+				_ = eng.markReady()
+			}()
 			return nil
 		},
 	}
-	r := newDesktopTestRunner(t, script, launcher, 5*time.Second)
+	r, e := newDesktopTestRunner(t, launcher, 5*time.Second)
+	eng = e
+	if err := eng.markReady(); err != nil {
+		t.Fatal(err)
+	}
 	tc := builtins["go"]
 	if err := r.Prepare(t.Context(), tc); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(running); err != nil {
+	if err := eng.markStopped(); err != nil {
 		t.Fatal(err)
 	}
 	res, err := r.Run(t.Context(), Job{Toolchain: tc})
 	if err != nil || res.Status != StatusPassed {
 		t.Fatalf("Run after stop: res=%+v err=%v", res, err)
 	}
-	b, _ := os.ReadFile(log)
-	if launcher.launches.Load() != 1 || strings.Contains(string(b), "build -t") {
-		t.Errorf("launches=%d log:\n%s", launcher.launches.Load(), b)
+	calls := eng.calls(t)
+	if launcher.launches.Load() != 1 || strings.Contains(calls, "build -t") {
+		t.Errorf("launches=%d calls:\n%s", launcher.launches.Load(), calls)
 	}
 }
 
@@ -289,4 +332,132 @@ func TestIsDesktopContext(t *testing.T) {
 			t.Errorf("isDesktopContext(%q, %q) = %v, want %v", c.goos, c.name, got, c.want)
 		}
 	}
+}
+
+type fakeDesktopLauncher struct {
+	canStart func(context.Context, Engine) desktopLaunchMode
+	launch   func(context.Context, Engine, desktopLaunchMode) error
+	launches atomic.Int32
+}
+
+func (f *fakeDesktopLauncher) CanStart(ctx context.Context, engine Engine) desktopLaunchMode {
+	if f.canStart == nil {
+		return launchNone
+	}
+	return f.canStart(ctx, engine)
+}
+
+func (f *fakeDesktopLauncher) Launch(ctx context.Context, engine Engine, mode desktopLaunchMode) error {
+	f.launches.Add(1)
+	if f.launch == nil {
+		return nil
+	}
+	return f.launch(ctx, engine, mode)
+}
+
+type fakeDesktopEngine struct {
+	dir string
+}
+
+func (e *fakeDesktopEngine) markReady() error {
+	return os.WriteFile(filepath.Join(e.dir, "ready"), nil, 0o644)
+}
+
+func (e *fakeDesktopEngine) markStopped() error {
+	err := os.Remove(filepath.Join(e.dir, "ready"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (e *fakeDesktopEngine) calls(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(e.dir, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func newDesktopTestRunner(t *testing.T, launcher desktopLauncher, timeout time.Duration) (*Runner, *fakeDesktopEngine) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv(fakeEngineEnv, dir)
+	r := &Runner{Engine: Engine(self), prepared: map[string]uint64{}}
+	d := newDesktopStarter(r, launcher)
+	d.pollInterval = 10 * time.Millisecond
+	d.startTimeout = timeout
+	r.desktop = d
+	return r, &fakeDesktopEngine{dir: dir}
+}
+
+func runFakeEngine(dir string, args []string) int {
+	if f, err := os.OpenFile(filepath.Join(dir, "calls"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+		// Best-effort log; tests that inspect calls assert on its contents.
+		_, _ = fmt.Fprintln(f, strings.Join(args, " "))
+		_ = f.Close()
+	}
+	if len(args) == 0 {
+		return 1
+	}
+	if args[0] == "desktop" {
+		return runFakeDesktopCommand(dir, args[1:])
+	}
+	_, err := os.Stat(filepath.Join(dir, "ready"))
+	ready := err == nil
+	switch args[0] {
+	case "version":
+		if ready {
+			fmt.Println("27.0")
+			return 0
+		}
+		fmt.Fprintln(os.Stderr, "stopped")
+		return 1
+	case "image":
+		if ready {
+			return 0
+		}
+		return 1
+	case "run":
+		// Drain the tar archive so the caller doesn't hit a broken pipe.
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		if ready {
+			fmt.Println(`{"Action":"pass","Package":"task","Test":"TestOK"}`)
+			return 0
+		}
+		return 1
+	default:
+		fmt.Fprintln(os.Stderr, "stopped")
+		return 1
+	}
+}
+
+func runFakeDesktopCommand(dir string, args []string) int {
+	if len(args) == 0 || args[0] != "start" {
+		return 1
+	}
+	for i := 1; i < len(args); i++ {
+		if args[i] == "--timeout" {
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, `flag needs an argument: --timeout`)
+				return 1
+			}
+			// Match real `docker desktop start`: --timeout parses integer seconds with strconv.Atoi.
+			if _, err := strconv.Atoi(args[i+1]); err != nil {
+				fmt.Fprintf(os.Stderr, "invalid argument %q for \"--timeout\" flag: %v\n", args[i+1], err)
+				return 1
+			}
+			i++
+		}
+	}
+	if msg, err := os.ReadFile(filepath.Join(dir, "desktop-fail")); err == nil {
+		fmt.Fprint(os.Stderr, string(msg))
+		return 1
+	}
+	return 0
 }
