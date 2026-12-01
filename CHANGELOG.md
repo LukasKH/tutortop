@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.13](https://github.com/LukasKH/tutortop/compare/v0.2.12...v0.2.13) (2026-12-01)
+
+
+### Features
+
+* **sandbox:** auto-start Docker Desktop for checks ([#50](https://github.com/LukasKH/tutortop/issues/50)) ([803682b](https://github.com/LukasKH/tutortop/commit/803682b97a7eccbfd0c0e4c56582666f333b5ce8))
+
 ## [0.2.12](https://github.com/LukasKH/tutortop/compare/v0.2.11...v0.2.12) (2026-11-30)
 
 
