@@ -184,3 +184,9 @@ test("the tutor's label names the agent, model and reasoning", () => {
   // Before the lists load: the ids as saved.
   expect(agents.tutorLabel(prefs({ models: { codex: { model: "mini", effort: "" } } }), [], null)).toBe("codex · mini");
 });
+
+test("needsSetup waits while Docker Desktop is starting, unless no agent is installed", () => {
+  expect(agents.needsSetup({ ...env("/bin/codex"), sandboxOk: false, sandboxStarting: true })).toBe(false);
+  expect(agents.needsSetup({ ...env("/bin/codex"), sandboxOk: false, sandboxStarting: false })).toBe(true);
+  expect(agents.needsSetup({ ...env(""), providers: [], sandboxOk: false, sandboxStarting: true })).toBe(true);
+});

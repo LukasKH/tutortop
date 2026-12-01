@@ -79,8 +79,12 @@ func (s *Service) Environment() Environment {
 		path, err := exec.LookPath(prefs.binary(p))
 		env.Providers = append(env.Providers, ProviderStatus{ID: string(p.ID), Name: p.Name, Binary: p.Binary, Installed: err == nil, Path: path})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if s.runner.WaitStarting(ctx) {
+		env.SandboxStarting = true
+		return env
+	}
 	if err := s.runner.Available(ctx); err != nil {
 		env.SandboxHint = err.Error()
 	} else {
@@ -92,9 +96,10 @@ func (s *Service) Environment() Environment {
 // Environment is what's installed: the agents' CLIs and a working sandbox,
 // and the workspaces folder in use.
 type Environment struct {
-	Providers   []ProviderStatus `json:"providers"`
-	SandboxOK   bool             `json:"sandboxOk"`
-	SandboxHint string           `json:"sandboxHint,omitempty"`
+	Providers       []ProviderStatus `json:"providers"`
+	SandboxOK       bool             `json:"sandboxOk"`
+	SandboxStarting bool             `json:"sandboxStarting,omitempty"`
+	SandboxHint     string           `json:"sandboxHint,omitempty"`
 	// Root is the workspaces folder in use. A folder chosen in the settings
 	// is used from the next start; TUTORTOP_HOME overrides it (RootFromEnv).
 	Root        string `json:"root"`

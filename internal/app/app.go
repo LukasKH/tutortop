@@ -13,6 +13,7 @@ import (
 	"github.com/LukasKH/tutortop/internal/agent/threads"
 	"github.com/LukasKH/tutortop/internal/copilot"
 	"github.com/LukasKH/tutortop/internal/editor"
+	"github.com/LukasKH/tutortop/internal/events"
 	"github.com/LukasKH/tutortop/internal/mcp"
 	"github.com/LukasKH/tutortop/internal/sandbox"
 	"github.com/LukasKH/tutortop/internal/settings"
@@ -41,6 +42,9 @@ func New(browser copilot.Browser) (*Services, error) {
 	// their workspace by id.
 	store := workspace.NewStore(cmp.Or(os.Getenv("TUTORTOP_HOME"), settingsStore.Load().WorkspacesFolder, workspace.DefaultRoot()))
 	runner := sandbox.New()
+	runner.OnStartingChange(func() {
+		events.Emit(events.SandboxChanged, events.Sandbox{})
+	})
 	tools, err := mcp.Start(runner, mcp.NewLinkChecker(nil))
 	if err != nil {
 		return nil, err

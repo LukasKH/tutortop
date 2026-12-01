@@ -123,6 +123,7 @@ func registerEvents() {
 	application.RegisterEvent[events.Workspace](string(events.WorkspaceChanged))
 	application.RegisterEvent[events.Workspace](string(events.CurriculumProposed))
 	application.RegisterEvent[events.Install](string(events.CopilotInstalled))
+	application.RegisterEvent[events.Sandbox](string(events.SandboxChanged))
 	application.RegisterEvent[update.State](string(events.UpdateChanged))
 }
 

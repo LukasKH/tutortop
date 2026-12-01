@@ -44,6 +44,11 @@ export const LspMessage = "lsp:message";
 export const QuestionsAsked = "questions:asked";
 
 /**
+ * Name of the custom event "sandbox:changed".
+ */
+export const SandboxChanged = "sandbox:changed";
+
+/**
  * Name of the custom event "task:published".
  */
 export const TaskPublished = "task:published";

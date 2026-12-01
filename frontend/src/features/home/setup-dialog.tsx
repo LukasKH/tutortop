@@ -26,7 +26,7 @@ export function SetupDialog({ env, onClose }: { env: Environment; onClose: () =>
         </AlertDialogHeader>
         <ul className="flex flex-col gap-3">
           {!hasAgent(env) && <Missing title="A tutor">Your tutor runs on an AI coding agent. Install {agents}, sign in, then restart Tutortop.</Missing>}
-          {!env.sandboxOk && (
+          {!env.sandboxOk && !env.sandboxStarting && (
             <Missing title="Docker or Podman">
               Checks run your code in a container, with <Link href="https://docs.docker.com/get-docker/">Docker</Link> or Podman.
               {env.sandboxHint && (
