@@ -13,6 +13,7 @@ export type {
     LSP,
     Lesson,
     Questions,
+    Sandbox,
     SandboxCheck,
     Task,
     Working,

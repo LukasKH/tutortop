@@ -265,7 +265,14 @@ func (s *WorkspaceService) removeCache(id string) {
 // no sandbox, and a check run there or a new plan builds the image again.
 // Reading a workspace has no such side effect.
 func (s *WorkspaceService) warmUp() {
+	// Begin startup preflight synchronously before the window opens so the
+	// initial Environment() check waits for it rather than flashing a setup
+	// error while Docker Desktop is still being detected or launched.
+	wait := s.runner.StartBackground()
 	go func() {
+		if err := wait(); err != nil {
+			return
+		}
 		var builds sync.WaitGroup
 		list, _ := s.store.List()
 		for _, sum := range list {

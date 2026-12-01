@@ -31,7 +31,9 @@ import (
 type Runner struct {
 	Engine Engine
 
-	builds   singleflight.Group // callers that need the same image share one build
+	builds  singleflight.Group // callers that need the same image share one build
+	desktop *desktopStarter    // nil for non-Docker or zero-value runners
+
 	mu       sync.Mutex
 	gen      uint64            // rises with each build, so concurrent callers see a rebuild
 	prepared map[string]uint64 // image -> gen it was prepared at
@@ -48,7 +50,11 @@ const (
 // New uses Docker if it's installed, or else Podman. With neither installed it keeps "docker", and Available says
 // how to get one.
 func New() *Runner {
-	return &Runner{Engine: detectEngine(), prepared: map[string]uint64{}}
+	r := &Runner{Engine: detectEngine(), prepared: map[string]uint64{}}
+	if r.Engine == Docker {
+		r.desktop = newDesktopStarter(r, defaultDesktopLauncher{})
+	}
+	return r
 }
 
 // Available reports whether the sandbox's engine is usable, with a fix-it
@@ -56,11 +62,14 @@ func New() *Runner {
 func (r *Runner) Available(ctx context.Context) error {
 	// Works for both engines, and for Podman's `docker` shim: it fails when
 	// Docker's daemon or the Podman machine can't be reached.
-	out, err := r.command(ctx, "version", "--format", "{{.Server.Version}}").CombinedOutput()
-	if err != nil {
-		return engineHint(r.Engine, strings.TrimSpace(string(out)), errors.Is(err, exec.ErrNotFound))
+	out, err := r.ping(ctx)
+	if err == nil {
+		return nil
 	}
-	return nil
+	if errors.Is(err, exec.ErrNotFound) {
+		return engineNotFoundHint()
+	}
+	return engineUnreachableHint(r.Engine, out)
 }
 
 // Prepare builds the language image. The first call can take a few minutes.
@@ -115,6 +124,9 @@ func (r *Runner) RemoveUnusedImages(ctx context.Context, used []Toolchain) error
 const buildTimeout = time.Hour
 
 func (r *Runner) prepare(ctx context.Context, tc Toolchain) (uint64, error) {
+	if err := r.waitIfBooting(ctx); err != nil {
+		return 0, fmt.Errorf("preparing the %s sandbox: %w", tc.Name, err)
+	}
 	r.mu.Lock()
 	gen := r.prepared[tc.Image]
 	r.mu.Unlock()
@@ -139,12 +151,8 @@ func (r *Runner) prepare(ctx context.Context, tc Toolchain) (uint64, error) {
 }
 
 func (r *Runner) build(ctx context.Context, tc Toolchain) (uint64, error) {
-	if !r.hasImage(ctx, tc.Image) {
-		cmd := r.command(ctx, "build", "-t", tc.Image, "-")
-		cmd.Stdin = strings.NewReader(tc.Dockerfile)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return 0, fmt.Errorf("preparing the %s sandbox: %w\n%s", tc.Name, err, text.Tail(string(out), 1500))
-		}
+	if err := r.ensureImage(ctx, tc); err != nil {
+		return 0, err
 	}
 	r.mu.Lock()
 	r.gen++
@@ -152,6 +160,28 @@ func (r *Runner) build(ctx context.Context, tc Toolchain) (uint64, error) {
 	r.prepared[tc.Image] = gen
 	r.mu.Unlock()
 	return gen, nil
+}
+
+func (r *Runner) ensureImage(ctx context.Context, tc Toolchain) error {
+	if r.hasImage(ctx, tc.Image) {
+		return nil
+	}
+	if r.desktop != nil {
+		started, err := r.desktop.ensure(ctx)
+		if err != nil {
+			return fmt.Errorf("preparing the %s sandbox: %w", tc.Name, err)
+		}
+		// If we just brought Docker Desktop up, the image may already exist.
+		if started && r.hasImage(ctx, tc.Image) {
+			return nil
+		}
+	}
+	cmd := r.command(ctx, "build", "-t", tc.Image, "-")
+	cmd.Stdin = strings.NewReader(tc.Dockerfile)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("preparing the %s sandbox: %w\n%s", tc.Name, err, text.Tail(string(out), 1500))
+	}
+	return nil
 }
 
 // rebuildIfMissing rebuilds tc's image when it disappeared after prepare
@@ -246,14 +276,18 @@ func cacheVolumePrefix(cache string) string {
 	return "tutortop-cache-" + hex.EncodeToString(sum[:6]) + "-"
 }
 
-// engineHint turns a failed `<engine> version` into a fix the learner can act on.
-func engineHint(engine Engine, output string, notFound bool) error {
+// engineNotFoundHint tells the learner how to install a container engine.
+func engineNotFoundHint() error {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return errors.New("install Docker Desktop (or Podman Desktop), then restart Tutortop")
+	}
+	return errors.New("install docker or podman with your package manager, then restart Tutortop")
+}
+
+// engineUnreachableHint turns a failed `<engine> version` into a fix the learner can act on.
+func engineUnreachableHint(engine Engine, output string) error {
 	desktop := runtime.GOOS == "windows" || runtime.GOOS == "darwin"
 	switch {
-	case notFound && desktop:
-		return errors.New("install Docker Desktop (or Podman Desktop), then restart Tutortop")
-	case notFound:
-		return errors.New("install docker or podman with your package manager, then restart Tutortop")
 	case engine == Podman && desktop:
 		return fmt.Errorf("can't reach Podman. Start it with `podman machine start`: %s", output)
 	case strings.Contains(output, "permission denied") && runtime.GOOS == "linux":

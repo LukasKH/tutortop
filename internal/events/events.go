@@ -26,6 +26,7 @@ const (
 	WorkspaceChanged   Name[Workspace]    = "workspace:changed" // the frontend reloads the workspace
 	CurriculumProposed Name[Workspace]    = "curriculum:proposed"
 	CopilotInstalled   Name[Install]      = "copilot:installed" // the Settings screen checks Copilot again
+	SandboxChanged     Name[Sandbox]      = "sandbox:changed"   // the frontend checks the environment again
 	UpdateChanged      Name[update.State] = "update:changed"
 )
 
@@ -59,6 +60,9 @@ type Workspace struct {
 type Install struct {
 	Error string `json:"error,omitempty"` // why it failed; "" if it worked
 }
+
+// Sandbox tells that Docker Desktop started booting or finished doing so.
+type Sandbox struct{}
 
 // Chat is a new or updated chat message.
 type Chat struct {

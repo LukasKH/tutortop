@@ -17,6 +17,7 @@ import { ProgressBar } from "@/components/progress-bar";
 import { usePending } from "@/hooks/use-pending";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
 
 type Props = {
   /** The workspace opened last, shown in focus. */
@@ -94,6 +95,12 @@ export function Home({ lastId, onOpen }: Props) {
             )}
           </header>
 
+          {env?.sandboxStarting && (
+            <p className="mb-5 flex items-center gap-2 rounded-lg border bg-card px-3.5 py-2.5 text-sm text-muted-foreground" role="status">
+              <Spinner />
+              <span>Starting Docker Desktop…</span>
+            </p>
+          )}
           {env && needsSetup(env) && (
             <p className="mb-5 flex items-center gap-2 rounded-lg border border-fail/40 bg-fail/10 px-3.5 py-2.5 text-sm text-fail" role="alert">
               <TriangleAlertIcon size={16} className="flex-none" />

@@ -28,6 +28,9 @@ export function AppRoot() {
 
   const agent = settings?.agent ?? "";
   useEvent(AppEvents.UpdateChanged, applyUpdate);
+  useEvent(AppEvents.SandboxChanged, () => {
+    checkEnvironment().catch(() => {});
+  });
   useEffect(() => {
     const controller = new AbortController();
     checkEnvironment().catch(() => {});

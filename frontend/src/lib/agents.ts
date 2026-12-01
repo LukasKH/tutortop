@@ -41,7 +41,7 @@ let envSeq = 0;
 
 /** Whether env lacks something Tutortop needs, as SetupDialog lists: an agent to tutor, or Docker or Podman for checks. */
 export function needsSetup(env: Environment): boolean {
-  return !hasAgent(env) || !env.sandboxOk;
+  return !hasAgent(env) || (!env.sandboxOk && !env.sandboxStarting);
 }
 
 /** Whether any agent's CLI is installed, so there can be a tutor. */

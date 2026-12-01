@@ -25,6 +25,7 @@ export interface AgentSetup {
 export interface Environment {
     "providers": ProviderStatus[] | null;
     "sandboxOk": boolean;
+    "sandboxStarting"?: boolean;
     "sandboxHint"?: string;
 
     /**
