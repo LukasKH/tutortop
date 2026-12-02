@@ -57,8 +57,7 @@ func newTestApp(t testing.TB) *testApp {
 const missingPage = "https://go.dev/made-up"
 
 // newTestAppWith builds the app on dirs, with links that all open but
-// missingPage, and thread agents on cli. (Setting XDG_DATA_HOME wouldn't work: adrg/xdg reads it
-// once at startup.)
+// missingPage, and thread agents on cli.
 func newTestAppWith(t testing.TB, dirs appDirs, cli threads.CLI) *testApp {
 	t.Helper()
 	store := &workspace.Store{Root: dirs.root}

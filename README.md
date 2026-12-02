@@ -69,7 +69,7 @@ MISSION.md  NOTES.md  GLOSSARY.md  RESOURCES.md  learning-records/   written by 
 lessons/0001-wrapping-errors/{README.md,lesson.yaml}                theory before a task
 curriculum.yaml                                                      the approved plan
 tasks/0001-reverse-words/{README.md,task.yaml,starter/,tests/,work/} work/ is your code
-.tutortop/                                                           app state (attempts, chat)
+.tutortop/                                                           app state (attempts, chat, private/)
 ```
 
 Reference solutions, hidden tests and quiz answers live inside each workspace under `.tutortop/private/`, so every workspace stays a self-contained git repo while keeping spoilers out of `lessons/` and `tasks/`.

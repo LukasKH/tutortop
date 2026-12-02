@@ -36,7 +36,7 @@ The words the code uses, what each means, and where it lives. Go identifiers are
 - **Quiz**: a lesson's multiple-choice questions, checked by the app at once. Results help the tutor plan but never count as progress. Go: `workspace.QuizResult`.
 - **Task**: an exercise for one objective, also called an exercise in the UI: a statement, files to edit and tests. Go: `workspace.TaskInfo` (`tasks/<id>/task.yaml`), `TaskDetail` for the screen, `TaskSpec` from `create_task`.
 - **Starter**: the files the learner starts from. They must compile and fail the tests. Go: `TaskSpec.Starter`; the learner's copy is in `tasks/<id>/work/`.
-- **Reference**: a correct solution the writer submits with the task. It's kept private and never shown. Go: `TaskSpec.Reference`.
+- **Reference**: a correct solution the writer submits with the task. Kept under `.tutortop/private/` and never shown in the UI. Go: `TaskSpec.Reference`.
 - **Hidden tests**: edge-case tests that run only on submit. The learner sees their names and failure messages, not their code. Go: `TaskSpec.HiddenTests`, kept under `.tutortop/private/`.
 - **Attempt**: one learner action recorded in `.tutortop/attempts.jsonl`: a run, a submit, a hint or a quiz answer. Go: `workspace.Attempt` with an `AttemptKind` (`AttemptRun`, `AttemptSubmit`, `AttemptHint`, `AttemptQuiz`).
 - **Progress**: which objectives are passed, derived from tasks and attempts only. A task passes with a submit that passes every test. Go: `workspace.Progress`. Not to be confused with **activity**, the learner's days and streak across workspaces on Home (`WorkspaceService.Activity`, `workspace.Activity`).
