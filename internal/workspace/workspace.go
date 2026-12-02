@@ -158,17 +158,18 @@ func (s *Store) open(id string) (*Workspace, error) {
 	return w, nil
 }
 
-// needsMigration reports whether w still has unmigrated files in
-// LegacyPrivateRoot and no .tutortop/private/ yet.
+// needsMigration reports whether w has no .tutortop/private/ yet and its
+// legacy folder still exists or cannot be checked (for example, permission
+// denied).
 func (s *Store) needsMigration(w *Workspace) bool {
 	if s.LegacyPrivateRoot == "" {
 		return false
 	}
-	if _, err := os.Stat(filepath.Join(s.LegacyPrivateRoot, w.ID)); err != nil {
+	if _, err := os.Stat(w.private()); err == nil {
 		return false
 	}
-	_, err := os.Stat(w.private())
-	return errors.Is(err, os.ErrNotExist)
+	_, err := os.Stat(filepath.Join(s.LegacyPrivateRoot, w.ID))
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 func (s *Store) workspace(id string) *Workspace {

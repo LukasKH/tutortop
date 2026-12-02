@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -89,6 +90,25 @@ func TestMigratePrivateSkipsExistingAndDeleteCleansLegacy(t *testing.T) {
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Errorf("Delete left legacy folder behind: %v", err)
+	}
+}
+
+// If LegacyPrivateRoot is unreadable, Open refuses an unmigrated workspace
+// instead of treating the permission error as "no legacy files".
+func TestOpenRefusesWhenLegacyRootUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("chmod 0000 does not block stat for root or on Windows")
+	}
+	s := &workspace.Store{Root: t.TempDir(), LegacyPrivateRoot: t.TempDir()}
+	w, _, _, _ := newLegacyWorkspace(t, s)
+
+	if err := os.Chmod(s.LegacyPrivateRoot, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(s.LegacyPrivateRoot, 0o755) })
+
+	if _, err := s.Open(w.ID); !errors.Is(err, workspace.ErrNeedsMigration) {
+		t.Fatalf("Open with unreadable LegacyPrivateRoot = %v, want ErrNeedsMigration", err)
 	}
 }
 
