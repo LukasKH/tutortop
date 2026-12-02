@@ -53,9 +53,9 @@ func TestValidateSpec(t *testing.T) {
 	}
 }
 
-// Saved tasks and lessons keep their answers under .tutortop/private/ rather
-// than in the public task/lesson folders, and grading reads the private copy
-// of the visible tests.
+// Saved tasks and lessons keep hidden tests and quiz answers under
+// .tutortop/private/ rather than in the public task/lesson folders, and do not
+// persist the reference solution to disk.
 func TestSaveTask(t *testing.T) {
 	w := newWorkspace(t)
 	approve(t, w, "a")
@@ -76,14 +76,20 @@ func TestSaveTask(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
 		if d.IsDir() {
-			if p == privateRoot || d.Name() == ".git" {
-				return filepath.SkipDir
-			}
 			return nil
 		}
-		if strings.Contains(p, "hidden") || strings.Contains(p, "reference") {
-			t.Errorf("private file outside .tutortop/private: %s", p)
+		if strings.Contains(p, "reference") {
+			t.Errorf("reference solution written to disk: %s", p)
+		}
+		if strings.HasPrefix(p, privateRoot+string(filepath.Separator)) {
+			return nil
+		}
+		if strings.Contains(p, "hidden") {
+			t.Errorf("hidden test outside .tutortop/private: %s", p)
 		}
 		if b, _ := os.ReadFile(p); strings.Contains(string(b), "One plus two is three") || strings.Contains(string(b), "answer:") {
 			t.Errorf("%s gives away a quiz answer", p)
@@ -94,10 +100,6 @@ func TestSaveTask(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Editing the public tests can't change what a check runs.
-	if err := os.WriteFile(filepath.Join(w.Dir, "tasks", second.ID, "tests", "sum_test.go"), []byte("edited"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	run, err := w.Job(second.ID, false)
 	if err != nil {
 		t.Fatal(err)

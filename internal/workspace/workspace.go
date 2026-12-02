@@ -10,7 +10,7 @@
 //	.tutortop/toolchains/<language>.yaml                                    languages the tutor set up (beyond the built-in ones)
 //	.tutortop/chat/<thread>.jsonl                                           one chat per thread, by its name (Thread)
 //	.tutortop/chat/<thread>/                                                pictures the learner attached in it
-//	.tutortop/private/                                                      app-managed grading tests, hidden tests, reference solutions, quiz answers and last_run.json
+//	.tutortop/private/                                                      app-managed hidden tests, test names, lesson quizzes and last_run.json
 //
 // Progress is never stored. The app alone appends to attempts.jsonl
 // (attempts.go), and progress and activity are derived from it, so nothing

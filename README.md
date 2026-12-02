@@ -72,7 +72,7 @@ tasks/0001-reverse-words/{README.md,task.yaml,starter/,tests/,work/} work/ is yo
 .tutortop/                                                           app state (attempts, chat, private/)
 ```
 
-Reference solutions, hidden tests and quiz answers live inside each workspace under `.tutortop/private/`, so every workspace stays a self-contained git repo while keeping spoilers out of `lessons/` and `tasks/`.
+Hidden tests and quiz answers live inside each workspace under `.tutortop/private/`, so every workspace stays a self-contained git repo while keeping spoilers out of `lessons/` and `tasks/`.
 
 ## Install
 

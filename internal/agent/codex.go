@@ -41,11 +41,12 @@ type codexSession struct {
 
 func startCodex(ctx context.Context, opts Options, onEvent func(Event)) (Session, error) {
 	// The tutor gets the same rights as with Claude: it can write in the
-	// workspace but not under tasks/, .tutortop/ (the app manages those) or the
-	// settings in configPaths, and only read elsewhere. A narrower non-write
-	// entry carves a read-only hole into a writable folder; checked with `codex sandbox`.
+	// workspace but not under tasks/ (the app manages those) or configPaths
+	// (app, git and agent settings), and only read elsewhere. A narrower
+	// non-write entry carves a read-only hole into a writable folder; checked
+	// with `codex sandbox`.
 	filesystem := []string{`":root"="read"`, fmt.Sprintf(`%q="write"`, opts.Cwd)}
-	for _, rel := range append([]string{"tasks", ".tutortop"}, configPaths...) {
+	for _, rel := range append([]string{"tasks"}, configPaths...) {
 		filesystem = append(filesystem, fmt.Sprintf(`%q="read"`, filepath.Join(opts.Cwd, rel)))
 	}
 	permissions := "permissions.tutortop.filesystem={" + strings.Join(filesystem, ",") + "}"

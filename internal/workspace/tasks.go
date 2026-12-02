@@ -170,9 +170,6 @@ func (w *Workspace) SaveTaskForGen(spec TaskSpec, lang string, names sandbox.Tes
 		{filepath.Join(pub, "starter"), spec.Starter},
 		{filepath.Join(pub, "work"), spec.Starter},
 		{filepath.Join(pub, "tests"), spec.Tests},
-		// Grading reads this copy, so editing the public tests can't change results.
-		{filepath.Join(priv, "tests"), spec.Tests},
-		{filepath.Join(priv, "reference"), spec.Reference},
 		{filepath.Join(priv, "hidden"), spec.HiddenTests},
 	}
 	for _, wr := range writes {
@@ -278,8 +275,7 @@ func (w *Workspace) Job(id string, submit bool) (sandbox.Job, error) {
 	if job.Solution, err = w.Work(id); err != nil {
 		return job, err
 	}
-	// The private copy, so edits to the public tests/ folder can't change results.
-	if job.Tests, err = readFiles(w.private("tasks", id, "tests")); err != nil {
+	if job.Tests, err = readFiles(w.path("tasks", id, "tests")); err != nil {
 		return job, err
 	}
 	if submit {

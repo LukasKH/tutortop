@@ -31,7 +31,7 @@ Each package is named after the part of the app it represents, so a name says wh
 - `internal/copilot` installs GitHub's Copilot language server, signs in to GitHub and serves the editor its suggestions (`copilot.Service`). It's the only part besides the agents' CLIs that sends anything off the computer, and only once the learner turns it on.
 - `internal/settings` keeps the app-wide settings in `settings.yaml` (`settings.Store`) and serves the Settings screen (`settings.Service`).
 - `internal/sandbox` runs tests in a Docker or Podman container built for the task's toolchain. It also runs the quality gate for new tasks and the language servers' processes.
-- `internal/workspace` stores one topic as plain files and a git repo in `~/Tutortop/<id>`, with app-managed files (hidden tests, reference solutions, quiz answers) under `.tutortop/private/`. It knows nothing about agents or Wails.
+- `internal/workspace` stores one topic as plain files and a git repo in `~/Tutortop/<id>`, with app-managed files (hidden tests, quiz answers) under `.tutortop/private/`. It knows nothing about agents or Wails.
 - `internal/events` holds every event Go sends the frontend (see [Events from Go](#events-from-go)).
 - `internal/decode` turns JSON, YAML and XML into typed values (`decode.JSON[T]`, ...), for every package. `internal/text` and `internal/shellpath` are small helpers.
 - `frontend/src/lib/api.ts` wraps the generated bindings and events; components import from it. A few modules use the Wails runtime directly: links open in the browser, the settings pick a folder and copy the Copilot sign-in code, the window zooms, and the language client listens to its event outside React. The frontend's own layout is described under [Frontend](#frontend).

@@ -98,21 +98,18 @@ func (p policy) checkWrite(path string) error {
 	if strings.EqualFold(first, "tasks") {
 		return fmt.Errorf("tasks are managed by the app; use create_task instead of editing %s", rel)
 	}
-	if strings.EqualFold(first, ".tutortop") {
-		return fmt.Errorf(".tutortop holds app state, which can't be changed from a conversation")
-	}
 	// Folding case: on macOS and Windows .Claude is .claude.
 	if i := slices.IndexFunc(configPaths, func(c string) bool { return strings.EqualFold(c, first) }); i >= 0 {
-		return fmt.Errorf("%s holds settings for git or the agent, which can't be changed from a conversation", configPaths[i])
+		return fmt.Errorf("%s holds app, git or agent settings, which can't be changed from a conversation", configPaths[i])
 	}
 	return nil
 }
 
-// configPaths are the workspace's settings for git and the agent CLIs. A
-// change there could get round the policy: a git hook or an agent's hook runs
-// a command, and an agent's project settings can add MCP servers or allow
-// tools.
-var configPaths = []string{".git", ".agents", ".claude", ".codex", ".gemini", ".mcp.json"}
+// configPaths are the workspace's app, git and agent CLI folders. A change
+// there could get round the policy: a git hook or an agent's hook runs a
+// command, an agent's project settings can add MCP servers or allow tools, and
+// .tutortop holds app state and grading files.
+var configPaths = []string{".git", ".tutortop", ".agents", ".claude", ".codex", ".gemini", ".mcp.json"}
 
 // readable reports whether the tutor may read path: inside the workspace,
 // or inside p.readDir. A relative path is relative to the workspace.
