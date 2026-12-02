@@ -115,7 +115,38 @@ func (s *Store) Create(title, provider string) (*Workspace, error) {
 	return w, nil
 }
 
+// ErrNeedsMigration is returned when a workspace's legacy private files have
+// not yet been moved into .tutortop/private/.
+var ErrNeedsMigration = errors.New("workspace private files could not be migrated; restart Tutortop after freeing space or fixing permissions")
+
 func (s *Store) Open(id string) (*Workspace, error) {
+	w, err := s.open(id)
+	if err != nil {
+		return nil, err
+	}
+	if s.needsMigration(w) {
+		return nil, fmt.Errorf("workspace %s: %w", id, ErrNeedsMigration)
+	}
+	return w, nil
+}
+
+// Delete removes a workspace for good: its folder, with the learner's code,
+// notes, learning records and app-managed task files.
+func (s *Store) Delete(id string) error {
+	w, err := s.open(id)
+	if err != nil {
+		return fmt.Errorf("workspace %s not found", id)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	err = os.RemoveAll(w.Dir)
+	if s.LegacyPrivateRoot != "" {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(s.LegacyPrivateRoot, id)))
+	}
+	return err
+}
+
+func (s *Store) open(id string) (*Workspace, error) {
 	if !validName(id) {
 		return nil, fmt.Errorf("invalid workspace id %q", id)
 	}
@@ -127,20 +158,17 @@ func (s *Store) Open(id string) (*Workspace, error) {
 	return w, nil
 }
 
-// Delete removes a workspace for good: its folder, with the learner's code,
-// notes, learning records and app-managed task files.
-func (s *Store) Delete(id string) error {
-	w, err := s.Open(id)
-	if err != nil {
-		return fmt.Errorf("workspace %s not found", id)
+// needsMigration reports whether w still has unmigrated files in
+// LegacyPrivateRoot and no .tutortop/private/ yet.
+func (s *Store) needsMigration(w *Workspace) bool {
+	if s.LegacyPrivateRoot == "" {
+		return false
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	err = os.RemoveAll(w.Dir)
-	if s.LegacyPrivateRoot != "" {
-		err = errors.Join(err, os.RemoveAll(filepath.Join(s.LegacyPrivateRoot, id)))
+	if _, err := os.Stat(filepath.Join(s.LegacyPrivateRoot, w.ID)); err != nil {
+		return false
 	}
-	return err
+	_, err := os.Stat(w.private())
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func (s *Store) workspace(id string) *Workspace {
@@ -290,17 +318,19 @@ func (w *Workspace) private(parts ...string) string {
 // history or conflict when syncing across machines.
 const privateGitignore = "tasks/*/last_run.json\n"
 
-// ensurePrivateGitignore writes .tutortop/private/.gitignore whenever the
-// private directory exists.
-func (w *Workspace) ensurePrivateGitignore() {
+// ensurePrivateGitignore writes .tutortop/private/.gitignore atomically
+// whenever the private directory exists. Caller holds w.mu.
+func (w *Workspace) ensurePrivateGitignore() error {
 	p := w.private(".gitignore")
 	if b, err := os.ReadFile(p); err == nil && string(b) == privateGitignore {
-		return
+		return nil
 	}
-	if _, err := os.Stat(w.private()); err != nil {
-		return
+	if _, err := os.Stat(w.private()); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
 	}
-	_ = os.WriteFile(p, []byte(privateGitignore), 0o644) // best effort; git still works without it
+	return atomicfile.Write(p, []byte(privateGitignore))
 }
 
 func (w *Workspace) saveMeta() error {
@@ -326,7 +356,9 @@ func (w *Workspace) updateMeta(change func(m *Meta) bool) error {
 
 // commit is Commit for callers that already hold w.mu.
 func (w *Workspace) commit(msg string) {
-	w.ensurePrivateGitignore()
+	if err := w.ensurePrivateGitignore(); err != nil {
+		return // don't risk staging last_run.json without its ignore rule
+	}
 	w.git("add", "-A")
 	w.git("-c", "user.name=Tutortop", "-c", "user.email=tutortop@localhost", "commit", "-q", "-m", msg)
 }

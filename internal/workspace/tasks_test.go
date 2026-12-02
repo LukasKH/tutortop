@@ -100,14 +100,14 @@ func TestSaveTask(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	run, err := w.Job(second.ID, false)
+	run, err := w.Job(second.ID, workspace.CheckVisible)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if run.Tests["sum_test.go"] != spec.Tests["sum_test.go"] || len(run.HiddenTests) != 0 || len(run.Names.Hidden) != 2 {
 		t.Errorf("run job: tests %v, hidden %v, names %+v", run.Tests, run.HiddenTests, run.Names)
 	}
-	sub, err := w.Job(second.ID, true)
+	sub, err := w.Job(second.ID, workspace.CheckSubmit)
 	if err != nil {
 		t.Fatal(err)
 	}

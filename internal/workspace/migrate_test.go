@@ -1,6 +1,7 @@
 package workspace_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,12 +14,19 @@ import (
 	"github.com/LukasKH/tutortop/internal/workspace"
 )
 
-// MigratePrivate moves legacy private files into .tutortop/private/, commits
-// them (except gitignored last_run.json), leaves unmatched folders alone, and
-// removes LegacyPrivateRoot once empty.
+// MigratePrivate moves legacy private files into .tutortop/private/, drops
+// obsolete reference/ and duplicate tests/ folders, commits the rest (except
+// gitignored last_run.json), leaves unmatched folders alone, and removes
+// LegacyPrivateRoot once empty. Until migration succeeds, Open refuses the
+// affected workspace so it cannot be opened with missing lessons or tests.
 func TestMigratePrivate(t *testing.T) {
 	s := &workspace.Store{Root: t.TempDir(), LegacyPrivateRoot: t.TempDir()}
 	w, lesson, task, lastRun := newLegacyWorkspace(t, s)
+
+	// Before migration completes, the workspace stays unavailable.
+	if _, err := s.Open(w.ID); !errors.Is(err, workspace.ErrNeedsMigration) {
+		t.Fatalf("Open before migration = %v, want ErrNeedsMigration", err)
+	}
 
 	// A folder belonging to another workspaces root must be left alone.
 	otherLegacy := filepath.Join(s.LegacyPrivateRoot, "other-root-topic")
@@ -85,8 +93,8 @@ func TestMigratePrivateSkipsExistingAndDeleteCleansLegacy(t *testing.T) {
 }
 
 // newLegacyWorkspace creates a workspace with a lesson, task, and last run,
-// then moves .tutortop/private out to s.LegacyPrivateRoot to simulate a
-// pre-consolidation layout.
+// moves .tutortop/private out to s.LegacyPrivateRoot, and populates the
+// pre-consolidation reference/ and duplicate tests/ folders.
 func newLegacyWorkspace(t *testing.T, s *workspace.Store) (*workspace.Workspace, workspace.LessonInfo, workspace.TaskInfo, sandbox.Result) {
 	t.Helper()
 	w, err := s.Create("Learn Go", "claude")
@@ -108,8 +116,20 @@ func newLegacyWorkspace(t *testing.T, s *workspace.Store) (*workspace.Workspace,
 		t.Fatal(err)
 	}
 	_ = os.Remove(filepath.Join(privLegacy, ".gitignore"))
+	writeLegacyFile(t, filepath.Join(privLegacy, "tasks", task.ID, "reference", "sum.go"), "package task\nfunc Sum(a, b int) int { return a + b }\n")
+	writeLegacyFile(t, filepath.Join(privLegacy, "tasks", task.ID, "tests", "sum_test.go"), "package task\n")
 	w.Commit("Simulate pre-consolidation workspace")
 	return w, lesson, task, lastRun
+}
+
+func writeLegacyFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func assertMigratedWorkspace(t *testing.T, s *workspace.Store, w *workspace.Workspace, lessonID, taskID string, lastRun sandbox.Result) {
@@ -121,30 +141,47 @@ func assertMigratedWorkspace(t *testing.T, s *workspace.Store, w *workspace.Work
 	if d, err := reopened.Lesson(lessonID); err != nil || len(d.Quiz) != 3 {
 		t.Fatalf("Lesson after migration = %+v, %v", d, err)
 	}
-	if job, err := reopened.Job(taskID, true); err != nil || len(job.Tests) == 0 || len(job.HiddenTests) == 0 {
+	if job, err := reopened.Job(taskID, workspace.CheckSubmit); err != nil || len(job.Tests) == 0 || len(job.HiddenTests) == 0 {
 		t.Fatalf("Job after migration = %+v, %v", job, err)
 	}
 	if got, ok := reopened.LastRun(taskID); !ok || !reflect.DeepEqual(got, lastRun) {
 		t.Fatalf("LastRun after migration = %+v, %v; want %+v", got, ok, lastRun)
 	}
+	for _, obsolete := range []string{
+		filepath.Join(w.Dir, ".tutortop", "private", "tasks", taskID, "reference"),
+		filepath.Join(w.Dir, ".tutortop", "private", "tasks", taskID, "tests"),
+	} {
+		if _, err := os.Stat(obsolete); !os.IsNotExist(err) {
+			t.Errorf("obsolete legacy path wasn't removed: %s", obsolete)
+		}
+	}
+	assertMigratedGitTracking(t, w.Dir, lessonID, taskID)
+}
+
+func assertMigratedGitTracking(t *testing.T, dir, lessonID, taskID string) {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		return
 	}
 	cmd := exec.Command("git", "ls-files")
-	cmd.Dir = w.Dir
+	cmd.Dir = dir
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	tracked := string(out)
-	if !strings.Contains(tracked, ".tutortop/private/lessons/"+lessonID+"/lesson.yaml") {
-		t.Errorf("migrated lesson wasn't committed:\n%s", tracked)
+	for _, want := range []string{
+		".tutortop/private/lessons/" + lessonID + "/lesson.yaml",
+		".tutortop/private/tasks/" + taskID + "/hidden/",
+	} {
+		if !strings.Contains(tracked, want) {
+			t.Errorf("migrated file %q wasn't committed:\n%s", want, tracked)
+		}
 	}
-	if !strings.Contains(tracked, ".tutortop/private/tasks/"+taskID+"/hidden/") {
-		t.Errorf("migrated hidden tests weren't committed:\n%s", tracked)
-	}
-	if strings.Contains(tracked, "last_run.json") {
-		t.Errorf("migrated last_run.json was committed:\n%s", tracked)
+	for _, unwanted := range []string{"last_run.json", "/reference/", ".tutortop/private/tasks/" + taskID + "/tests/"} {
+		if strings.Contains(tracked, unwanted) {
+			t.Errorf("unwanted path %q was committed:\n%s", unwanted, tracked)
+		}
 	}
 }

@@ -259,9 +259,17 @@ func (w *Workspace) ResetWork(id string) error {
 	return writeFiles(w.path("tasks", id, "work"), starter)
 }
 
-// Job builds a check run for the learner's current code. A submission also
-// runs the hidden tests.
-func (w *Workspace) Job(id string, submit bool) (sandbox.Job, error) {
+// CheckMode controls which tests Job includes.
+type CheckMode int
+
+const (
+	CheckVisible CheckMode = iota // Run: visible tests only
+	CheckSubmit                   // Submit: visible and hidden tests
+)
+
+// Job builds a check run for the learner's current code. CheckSubmit also
+// includes the hidden tests.
+func (w *Workspace) Job(id string, mode CheckMode) (sandbox.Job, error) {
 	info, err := w.taskInfo(id)
 	if err != nil {
 		return sandbox.Job{}, err
@@ -278,7 +286,9 @@ func (w *Workspace) Job(id string, submit bool) (sandbox.Job, error) {
 	if job.Tests, err = readFiles(w.path("tasks", id, "tests")); err != nil {
 		return job, err
 	}
-	if submit {
+	switch mode {
+	case CheckVisible:
+	case CheckSubmit:
 		if job.HiddenTests, err = readFiles(w.private("tasks", id, "hidden")); err != nil {
 			return job, err
 		}

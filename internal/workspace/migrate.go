@@ -27,7 +27,7 @@ func (s *Store) MigratePrivate() error {
 		if !e.IsDir() || !validName(e.Name()) {
 			continue
 		}
-		w, err := s.Open(e.Name())
+		w, err := s.open(e.Name())
 		if err != nil {
 			continue // belongs to another workspaces folder, or not a workspace
 		}
@@ -51,8 +51,28 @@ func (s *Store) migrateWorkspace(w *Workspace) error {
 	if err := moveDir(src, dst, w.path(".tutortop", "chat")); err != nil {
 		return err
 	}
+	cleanLegacyPrivate(w)
 	w.Commit("Move private files into workspace")
 	return nil
+}
+
+// cleanLegacyPrivate drops files from the pre-consolidation layout that are no
+// longer stored under .tutortop/private/: reference solutions and duplicate
+// visible test copies.
+func cleanLegacyPrivate(w *Workspace) {
+	entries, err := os.ReadDir(w.private("tasks"))
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		_ = os.RemoveAll(w.private("tasks", e.Name(), "reference"))
+		if _, err := os.Stat(w.path("tasks", e.Name(), "tests")); err == nil {
+			_ = os.RemoveAll(w.private("tasks", e.Name(), "tests"))
+		}
+	}
 }
 
 // moveDir moves src to dst atomically on the same filesystem, falling back to

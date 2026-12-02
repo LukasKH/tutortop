@@ -18,11 +18,15 @@ func (w *Workspace) SaveLastRun(taskID string, res sandbox.Result) error {
 	if !validName(taskID) {
 		return fmt.Errorf("invalid task id %q", taskID)
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	p := w.lastRunPath(taskID)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	w.ensurePrivateGitignore()
+	if err := w.ensurePrivateGitignore(); err != nil {
+		return err
+	}
 	return writeJSON(p, res)
 }
 

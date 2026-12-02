@@ -48,7 +48,7 @@ func TestNamesStayInsideTheWorkspace(t *testing.T) {
 	}{
 		{"Open", func(bad string) error { _, err := s.Open(bad); return err }},
 		{"Task", func(bad string) error { _, err := w.Task(bad); return err }},
-		{"Job", func(bad string) error { _, err := w.Job(bad, true); return err }},
+		{"Job", func(bad string) error { _, err := w.Job(bad, workspace.CheckSubmit); return err }},
 		{"SaveWork", func(bad string) error { return w.SaveWork(bad, sandbox.Files{"sum.go": ""}) }},
 		{"ResetWork", func(bad string) error { return w.ResetWork(bad) }},
 		{"SaveLastRun", func(bad string) error { return w.SaveLastRun(bad, sandbox.Result{}) }},
