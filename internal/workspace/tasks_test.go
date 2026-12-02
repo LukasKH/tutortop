@@ -53,9 +53,9 @@ func TestValidateSpec(t *testing.T) {
 	}
 }
 
-// Saved tasks and lessons keep their answers private: the reference, hidden
-// tests and quiz answers live outside the workspace, and grading
-// reads a private copy of the visible tests.
+// Saved tasks and lessons keep hidden tests and quiz answers under
+// .tutortop/private/ rather than in the public task/lesson folders, and do not
+// persist the reference solution to disk.
 func TestSaveTask(t *testing.T) {
 	w := newWorkspace(t)
 	approve(t, w, "a")
@@ -71,12 +71,25 @@ func TestSaveTask(t *testing.T) {
 	}
 	addLesson(t, w, "a")
 
+	privateRoot := filepath.Join(w.Dir, ".tutortop", "private")
 	err = filepath.WalkDir(w.Dir, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
 		}
-		if strings.Contains(p, "hidden") || strings.Contains(p, "reference") {
-			t.Errorf("private file in the workspace: %s", p)
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if strings.Contains(p, "reference") {
+			t.Errorf("reference solution written to disk: %s", p)
+		}
+		if strings.HasPrefix(p, privateRoot+string(filepath.Separator)) {
+			return nil
+		}
+		if strings.Contains(p, "hidden") {
+			t.Errorf("hidden test outside .tutortop/private: %s", p)
 		}
 		if b, _ := os.ReadFile(p); strings.Contains(string(b), "One plus two is three") || strings.Contains(string(b), "answer:") {
 			t.Errorf("%s gives away a quiz answer", p)
@@ -87,18 +100,14 @@ func TestSaveTask(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Editing the public tests can't change what a check runs.
-	if err := os.WriteFile(filepath.Join(w.Dir, "tasks", second.ID, "tests", "sum_test.go"), []byte("edited"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run, err := w.Job(second.ID, false)
+	run, err := w.Job(second.ID, workspace.CheckVisible)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if run.Tests["sum_test.go"] != spec.Tests["sum_test.go"] || len(run.HiddenTests) != 0 || len(run.Names.Hidden) != 2 {
 		t.Errorf("run job: tests %v, hidden %v, names %+v", run.Tests, run.HiddenTests, run.Names)
 	}
-	sub, err := w.Job(second.ID, true)
+	sub, err := w.Job(second.ID, workspace.CheckSubmit)
 	if err != nil {
 		t.Fatal(err)
 	}

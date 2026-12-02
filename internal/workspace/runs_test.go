@@ -1,10 +1,11 @@
 package workspace_test
 
 import (
-	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,9 +13,9 @@ import (
 	"github.com/LukasKH/tutortop/internal/workspace"
 )
 
-// A task's last run outlasts a restart, and stays out of the workspace
-// folder, as it quotes the hidden tests.
-func TestLastRunIsKeptPrivately(t *testing.T) {
+// A task's last run outlasts a restart, stays under .tutortop/private/, and is
+// gitignored so check output isn't committed to git history.
+func TestLastRunPersistsAndIsGitignored(t *testing.T) {
 	w := newWorkspace(t)
 	res := sandbox.Result{Status: sandbox.StatusFailed, Tests: []sandbox.TestResult{
 		{Name: "TestVisible", Passed: true},
@@ -24,7 +25,7 @@ func TestLastRunIsKeptPrivately(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := &workspace.Store{Root: filepath.Dir(w.Dir), PrivateRoot: filepath.Dir(w.PrivateDir)}
+	s := &workspace.Store{Root: filepath.Dir(w.Dir)}
 	reopened, err := s.Open(w.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -32,12 +33,19 @@ func TestLastRunIsKeptPrivately(t *testing.T) {
 	if got, ok := reopened.LastRun("0001-wrap"); !ok || !reflect.DeepEqual(got, res) {
 		t.Fatalf("after reopening: %+v, %v", got, ok)
 	}
-	_ = filepath.WalkDir(w.Dir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			if b, _ := os.ReadFile(p); strings.Contains(string(b), "secret expectation") {
-				t.Errorf("%s quotes a hidden test", p)
-			}
-		}
-		return nil
-	})
+
+	if _, err := exec.LookPath("git"); err != nil {
+		return
+	}
+	w.Commit("Save work")
+	cmd := exec.Command("git", "ls-files")
+	cmd.Dir = w.Dir
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "last_run.json") {
+		t.Errorf("last_run.json was committed to git:\n%s", out)
+	}
 }

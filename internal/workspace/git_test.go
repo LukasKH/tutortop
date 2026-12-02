@@ -21,7 +21,7 @@ func TestCommitIgnoresGitEnvironment(t *testing.T) {
 	t.Setenv("GIT_DIR", filepath.Join(elsewhere, "repo.git"))
 	t.Setenv("GIT_INDEX_FILE", filepath.Join(elsewhere, "index"))
 
-	s := &workspace.Store{Root: t.TempDir(), PrivateRoot: t.TempDir()}
+	s := &workspace.Store{Root: t.TempDir()}
 	w, err := s.Create("Learn Go", "claude")
 	if err != nil {
 		t.Fatal(err)

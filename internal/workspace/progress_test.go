@@ -348,7 +348,7 @@ func TestClearUnsolvedRollsBackOnMoveFailure(t *testing.T) {
 	w := newWorkspace(t)
 	approve(t, w, "a")
 	la := addLesson(t, w, "a")
-	privDir := filepath.Join(w.PrivateDir, "lessons")
+	privDir := filepath.Join(w.Dir, ".tutortop", "private", "lessons")
 	if err := os.Chmod(privDir, 0o555); err != nil {
 		t.Fatal(err)
 	}

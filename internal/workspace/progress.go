@@ -177,25 +177,24 @@ func selectUnsolved(lessons []LessonInfo, tasks []TaskInfo, unpassed map[string]
 	return rmLessons, rmTasks, affected
 }
 
-// stageRemovals moves every folder to be deleted into gitignored/private temp
-// folders on the same filesystem so an error midway can roll back atomically.
+// stageRemovals moves every folder to be deleted into a gitignored temp folder
+// on the same filesystem so an error midway can roll back atomically.
 func (w *Workspace) stageRemovals(lessons []LessonInfo, tasks []TaskInfo) ([]stagedMove, error) {
 	tag := rand.Text()
-	// Public trash lives under .tutortop/chat/ (already in .gitignore) so a
-	// partial cleanup error never gets committed into the workspace repo.
-	pubTrash := w.path(".tutortop", "chat", ".regen-"+tag)
-	privTrash := w.private(".regen-" + tag)
+	// Trash lives under .tutortop/chat/ (already in .gitignore) so a partial
+	// cleanup error never gets committed into the workspace repo.
+	trash := w.path(".tutortop", "chat", ".regen-"+tag)
 	var moves []stagedMove
-	stage := func(orig, trashDir, name string) error {
+	stage := func(orig, name string) error {
 		if _, err := os.Stat(orig); errors.Is(err, os.ErrNotExist) {
 			return nil
 		} else if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(trashDir, 0o755); err != nil {
+		if err := os.MkdirAll(trash, 0o755); err != nil {
 			return err
 		}
-		dst := filepath.Join(trashDir, name)
+		dst := filepath.Join(trash, name)
 		if err := os.Rename(orig, dst); err != nil {
 			return err
 		}
@@ -203,18 +202,18 @@ func (w *Workspace) stageRemovals(lessons []LessonInfo, tasks []TaskInfo) ([]sta
 		return nil
 	}
 	for _, l := range lessons {
-		if err := stage(w.path("lessons", l.ID), pubTrash, "lesson-pub-"+l.ID); err != nil {
+		if err := stage(w.path("lessons", l.ID), "lesson-pub-"+l.ID); err != nil {
 			return moves, err
 		}
-		if err := stage(w.private("lessons", l.ID), privTrash, "lesson-priv-"+l.ID); err != nil {
+		if err := stage(w.private("lessons", l.ID), "lesson-priv-"+l.ID); err != nil {
 			return moves, err
 		}
 	}
 	for _, t := range tasks {
-		if err := stage(w.path("tasks", t.ID), pubTrash, "task-pub-"+t.ID); err != nil {
+		if err := stage(w.path("tasks", t.ID), "task-pub-"+t.ID); err != nil {
 			return moves, err
 		}
-		if err := stage(w.private("tasks", t.ID), privTrash, "task-priv-"+t.ID); err != nil {
+		if err := stage(w.private("tasks", t.ID), "task-priv-"+t.ID); err != nil {
 			return moves, err
 		}
 	}

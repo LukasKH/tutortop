@@ -16,8 +16,9 @@ import (
 // the app checks, so the learner gets instant feedback. Quiz results are
 // recorded for the tutor but never count as progress; only passed tests do.
 //
-// Lessons live in lessons/<id>/{lesson.yaml,README.md}. The quiz with its
-// answers is kept privately, so the app does the checking.
+// Lessons live in lessons/<id>/{lesson.yaml,README.md}. The full lesson body
+// and quiz answers live under .tutortop/private/lessons/<id>/lesson.yaml, so
+// the app does the checking.
 
 // LessonSpec is what the tutor submits through the create_lesson tool.
 type LessonSpec struct {

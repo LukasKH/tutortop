@@ -25,6 +25,7 @@ func TestCodexStart(t *testing.T) {
 	for _, entry := range []string{
 		`permissions.tutortop.filesystem={":root"="read",` + fmt.Sprintf(`%q="write"`, opts.Cwd),
 		fmt.Sprintf(`%q="read"`, filepath.Join(opts.Cwd, "tasks")),
+		fmt.Sprintf(`%q="read"`, filepath.Join(opts.Cwd, ".tutortop")),
 		fmt.Sprintf(`%q="read"`, filepath.Join(opts.Cwd, ".git")),
 		fmt.Sprintf(`%q="read"`, filepath.Join(opts.Cwd, ".codex")),
 	} {

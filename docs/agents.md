@@ -70,7 +70,7 @@ The second row is easy to get wrong. CLIs often report an interrupted turn as a 
 
 ### The tool policy
 
-The tutor may read and change files in the workspace, except under `tasks/`, which the app manages through `create_task`, and the settings for git and the agent CLIs at the workspace's top (`configPaths` in `policy.go`: `.git`, `.agents`, `.claude`, `.codex`, `.gemini`, `.mcp.json`). A change there could get round the policy: a git hook or an agent's hook runs a command, and an agent's project settings can add MCP servers or allow tools. It may use Tutortop's MCP tools and the web. Where `Options.Subagents` is on, it may also start subagents that finish within the turn. It may not run commands, use other MCP servers, or start work that outlives the turn, such as background subagents.
+The tutor may read and change files in the workspace, except under `tasks/`, which the app manages through `create_task`, and the app, git and agent CLI folders at the workspace's top (`configPaths` in `policy.go`: `.git`, `.tutortop`, `.agents`, `.claude`, `.codex`, `.gemini`, `.mcp.json`). A change there could get round the policy: a git hook or an agent's hook runs a command, an agent's project settings can add MCP servers or allow tools, and `.tutortop/` holds app state and grading files. It may use Tutortop's MCP tools and the web. Where `Options.Subagents` is on, it may also start subagents that finish within the turn. It may not run commands, use other MCP servers, or start work that outlives the turn, such as background subagents.
 
 Enforce this in two layers:
 

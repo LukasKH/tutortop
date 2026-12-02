@@ -14,7 +14,7 @@ import (
 // isn't sent at all.
 func TestSendMessageWithImages(t *testing.T) {
 	ag, fake, w := newHeldAgents(t)
-	chat := NewChatService(&workspace.Store{Root: filepath.Dir(w.Dir), PrivateRoot: filepath.Dir(w.PrivateDir)}, ag)
+	chat := NewChatService(&workspace.Store{Root: filepath.Dir(w.Dir)}, ag)
 	png := []byte("\x89PNG\r\n\x1a\nthe error")
 	plan := workspace.PlanThread.String()
 

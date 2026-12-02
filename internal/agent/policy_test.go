@@ -47,6 +47,9 @@ func TestPolicy(t *testing.T) {
 	}{
 		{"relative edit under tasks", Tool{Kind: ToolEdit, Paths: []string{"./tasks/a.go"}}, false},
 		{"edit the tasks folder", Tool{Kind: ToolEdit, Paths: []string{"/ws/tasks"}}, false},
+		{"edit under .tutortop", Tool{Kind: ToolEdit, Paths: []string{"/ws/.tutortop/attempts.jsonl"}}, false},
+		{"edit under .tutortop/private", Tool{Kind: ToolEdit, Paths: []string{"/ws/.tutortop/private/tasks/0001-a/hidden/a_test.go"}}, false},
+		{"edit under .tutortop in another case", Tool{Kind: ToolEdit, Paths: []string{"./.Tutortop/workspace.json"}}, false},
 		{"edit a file named like tasks", Tool{Kind: ToolEdit, Paths: []string{"/ws/tasks.md"}}, true},
 		{"one of several paths under tasks", Tool{Kind: ToolEdit, Paths: []string{"/ws/NOTES.md", "/ws/tasks/a.go"}}, false},
 		{"add a git hook", Tool{Kind: ToolEdit, Paths: []string{"/ws/.git/hooks/pre-commit"}}, false},

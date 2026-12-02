@@ -7,6 +7,7 @@ package app
 
 import (
 	"cmp"
+	"log"
 	"os"
 	"path/filepath"
 
@@ -41,6 +42,9 @@ func New(browser copilot.Browser) (*Services, error) {
 	// settings, else ~/Tutortop. It's fixed for the run: running agents open
 	// their workspace by id.
 	store := workspace.NewStore(cmp.Or(os.Getenv("TUTORTOP_HOME"), settingsStore.Load().WorkspacesFolder, workspace.DefaultRoot()))
+	if err := store.MigratePrivate(); err != nil {
+		log.Printf("migrating legacy private workspace files: %v", err)
+	}
 	runner := sandbox.New()
 	runner.OnStartingChange(func() {
 		events.Emit(events.SandboxChanged, events.Sandbox{})

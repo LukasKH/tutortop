@@ -25,13 +25,13 @@ Each package is named after the part of the app it represents, so a name says wh
 - `main.go` gives the app the user's shell PATH, builds the services with `app.New`, registers each with Wails and opens the window.
 - `internal/app` wires the app together: `New` builds the pieces the services share and the services on them. It also holds the services for the workspaces, tasks and lessons (see [Calls from the frontend](#calls-from-the-frontend)). Nothing imports it.
 - `internal/agent/threads` runs each thread's agent (the chats' tutors and the background writers) as `threads.Agents` and `threads.Writers`, turns their replies into chat transcripts, holds the prompts that tell them what to do (`prompts/*.md`), and serves the chats (`threads.ChatService`).
-- `internal/agent` starts the Claude Code, Codex or Antigravity CLI, streams its output as text and tool events, and decides which tool calls to allow. The agent may change files in the workspace, except under `tasks/` and the git and agent settings, and may not run commands. [Adding an agent](agents.md) describes its contract.
+- `internal/agent` starts the Claude Code, Codex or Antigravity CLI, streams its output as text and tool events, and decides which tool calls to allow. The agent may change files in the workspace, except under `tasks/`, `.tutortop/`, and the git and agent settings, and may not run commands. [Adding an agent](agents.md) describes its contract.
 - `internal/mcp` serves the MCP tools agents change the app's state through, one server per thread, and checks the links they cite. It doesn't import the agents: it shows sandbox checks through `mcp.Checks`, which `threads.Agents` implements.
 - `internal/editor` serves the editor's language servers (`editor.Service`) and relays their messages.
 - `internal/copilot` installs GitHub's Copilot language server, signs in to GitHub and serves the editor its suggestions (`copilot.Service`). It's the only part besides the agents' CLIs that sends anything off the computer, and only once the learner turns it on.
 - `internal/settings` keeps the app-wide settings in `settings.yaml` (`settings.Store`) and serves the Settings screen (`settings.Service`).
 - `internal/sandbox` runs tests in a Docker or Podman container built for the task's toolchain. It also runs the quality gate for new tasks and the language servers' processes.
-- `internal/workspace` stores one topic as plain files in `~/Tutortop/<id>`, plus private files (hidden tests, reference solutions) under the XDG data dir. It knows nothing about agents or Wails.
+- `internal/workspace` stores one topic as plain files and a git repo in `~/Tutortop/<id>`, with app-managed files (hidden tests, quiz answers) under `.tutortop/private/`. It knows nothing about agents or Wails.
 - `internal/events` holds every event Go sends the frontend (see [Events from Go](#events-from-go)).
 - `internal/decode` turns JSON, YAML and XML into typed values (`decode.JSON[T]`, ...), for every package. `internal/text` and `internal/shellpath` are small helpers.
 - `frontend/src/lib/api.ts` wraps the generated bindings and events; components import from it. A few modules use the Wails runtime directly: links open in the browser, the settings pick a folder and copy the Copilot sign-in code, the window zooms, and the language client listens to its event outside React. The frontend's own layout is described under [Frontend](#frontend).
@@ -101,7 +101,7 @@ To add an event:
 
 ### Server mode
 
-Built with `-tags server`, the same binary serves the frontend at `http://localhost:8080` with no window. Calls go over `POST /wails/runtime` and events over a WebSocket at `/wails/events`. This is handy for previewing the UI in a browser. Point `TUTORTOP_HOME` and `XDG_DATA_HOME` at scratch folders so a preview never touches real workspaces.
+Built with `-tags server`, the same binary serves the frontend at `http://localhost:8080` with no window. Calls go over `POST /wails/runtime` and events over a WebSocket at `/wails/events`. This is handy for previewing the UI in a browser. Point `TUTORTOP_HOME` at a scratch folder so a preview never touches real workspaces (and `XDG_DATA_HOME` to isolate Copilot and Antigravity data).
 
 ## Frontend
 
