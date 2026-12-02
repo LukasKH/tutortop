@@ -74,7 +74,7 @@ func TestCreateLessonChecksSourceLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tt := &tools{store: &workspace.Store{Root: t.TempDir(), PrivateRoot: t.TempDir()}, runner: runner, server: server}
+	tt := &tools{store: &workspace.Store{Root: t.TempDir()}, runner: runner, server: server}
 	w := tt.goWorkspace(t)
 	write := tt.caller(t, w, workspace.WriterThread("go.strings"))
 	lesson := workspace.LessonSpec{
@@ -210,7 +210,7 @@ func newTools(t *testing.T) *tools {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &tools{store: &workspace.Store{Root: t.TempDir(), PrivateRoot: t.TempDir()}, runner: runner, server: server}
+	return &tools{store: &workspace.Store{Root: t.TempDir()}, runner: runner, server: server}
 }
 
 func (tt *tools) create(t *testing.T, title string) *workspace.Workspace {

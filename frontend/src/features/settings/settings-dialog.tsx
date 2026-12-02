@@ -387,8 +387,8 @@ function WorkspacesFolder({ folder, onChange }: { folder: string; onChange: (fol
           </>
         ) : (
           <>
-            Each workspace is a folder of plain files with its own git history. Hidden tests and reference solutions are kept elsewhere, so the tutor can't see
-            them.
+            Each workspace is a self-contained folder of plain files with its own git history. App state, hidden tests and reference solutions live inside it
+            under <code>.tutortop/</code>.
           </>
         )}
       </p>

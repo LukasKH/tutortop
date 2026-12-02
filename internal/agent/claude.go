@@ -515,10 +515,11 @@ func claudeProjectName(path string) string {
 }
 
 // claudeDisallowed are the tools Claude Code refuses by itself: the shell,
-// edits under tasks/ (which acceptEdits would otherwise approve), and
-// subagents (Agent, formerly Task) unless the session allows them.
+// edits under tasks/, .tutortop/ and configPaths (which acceptEdits would
+// otherwise approve), and subagents (Agent, formerly Task) unless the session
+// allows them.
 func claudeDisallowed(opts Options) []string {
-	tools := []string{"Bash", "BashOutput", "KillShell", "Edit(./tasks/**)"}
+	tools := []string{"Bash", "BashOutput", "KillShell", "Edit(./tasks/**)", "Edit(./.tutortop)", "Edit(./.tutortop/**)"}
 	for _, c := range configPaths {
 		tools = append(tools, "Edit(./"+c+")", "Edit(./"+c+"/**)")
 	}

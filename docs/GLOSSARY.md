@@ -4,7 +4,7 @@ The words the code uses, what each means, and where it lives. Go identifiers are
 
 ## Workspaces and conversations
 
-- **Workspace**: one topic the learner studies, kept as plain files and a git repo in `~/Tutortop/<id>`, plus private files outside it. Go: `workspace.Workspace`, opened through `workspace.Store`.
+- **Workspace**: one topic the learner studies, kept as plain files and a git repo in `~/Tutortop/<id>`, with app-managed files (hidden tests, reference solutions, quiz answers) under `.tutortop/private/`. Go: `workspace.Workspace`, opened through `workspace.Store`.
 - **Snapshot**: everything the workspace screen shows, read at one moment. Go: `app.WorkspaceSnapshot`, returned by `WorkspaceService.Workspace`; its `Seq` orders it among the `thread:busy` and `check:status` events. The frontend keeps it current between refetches as `LiveWorkspace` (`workspace-state.ts`), the snapshot plus what events changed since; `useWorkspace` returns that plus its calls (`UseWorkspaceResult`).
 - **Agent**: the learner's own coding-agent CLI (Claude Code, Codex, Antigravity), which Tutortop drives. Go: `agent.Provider` for each kind; the workspace remembers which one it last used in `Meta.Provider`. Every thread, tutor or writer, runs on the agent, model and effort chosen in the tutor picker (TS: `TutorPicker`), opened from the tutor's label or Settings (`settings.Prefs`: its `Provider` and `Models`, together a thread's `agentConfig`; `Provider` is the `agent` key in `settings.yaml`), and its instructions start with the rules in `agent/threads/prompts/shared.md`.
 - **Thread**: one conversation with the agent in a workspace, named by a string that is also its chat's file name. Go: `workspace.Thread` with a `ThreadKind`; TS: `PLAN_THREAD`, `lessonThread`, `writerThread` (`lib/workspace.ts`). The kinds:
@@ -37,7 +37,7 @@ The words the code uses, what each means, and where it lives. Go identifiers are
 - **Task**: an exercise for one objective, also called an exercise in the UI: a statement, files to edit and tests. Go: `workspace.TaskInfo` (`tasks/<id>/task.yaml`), `TaskDetail` for the screen, `TaskSpec` from `create_task`.
 - **Starter**: the files the learner starts from. They must compile and fail the tests. Go: `TaskSpec.Starter`; the learner's copy is in `tasks/<id>/work/`.
 - **Reference**: a correct solution the writer submits with the task. It's kept private and never shown. Go: `TaskSpec.Reference`.
-- **Hidden tests**: edge-case tests that run only on submit. The learner sees their names and failure messages, not their code. Go: `TaskSpec.HiddenTests`, kept in the private folder.
+- **Hidden tests**: edge-case tests that run only on submit. The learner sees their names and failure messages, not their code. Go: `TaskSpec.HiddenTests`, kept under `.tutortop/private/`.
 - **Attempt**: one learner action recorded in `.tutortop/attempts.jsonl`: a run, a submit, a hint or a quiz answer. Go: `workspace.Attempt` with an `AttemptKind` (`AttemptRun`, `AttemptSubmit`, `AttemptHint`, `AttemptQuiz`).
 - **Progress**: which objectives are passed, derived from tasks and attempts only. A task passes with a submit that passes every test. Go: `workspace.Progress`. Not to be confused with **activity**, the learner's days and streak across workspaces on Home (`WorkspaceService.Activity`, `workspace.Activity`).
 

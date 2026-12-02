@@ -124,7 +124,7 @@ func TestLessonSources(t *testing.T) {
 
 	old := addLesson(t, w, "b")
 	before := "summary: Old.\nbody: Old.\nprimary_source:\n  title: Go\n  url: https://go.dev/\nquiz: []\n"
-	if err := os.WriteFile(filepath.Join(w.PrivateDir, "lessons", old.ID, "lesson.yaml"), []byte(before), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(w.Dir, ".tutortop", "private", "lessons", old.ID, "lesson.yaml"), []byte(before), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	d, err = w.Lesson(old.ID)

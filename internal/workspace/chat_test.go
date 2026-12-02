@@ -27,7 +27,7 @@ func TestChatImagesAreKept(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := &workspace.Store{Root: filepath.Dir(w.Dir), PrivateRoot: filepath.Dir(w.PrivateDir)}
+	s := &workspace.Store{Root: filepath.Dir(w.Dir)}
 	reopened, err := s.Open(w.ID)
 	if err != nil {
 		t.Fatal(err)

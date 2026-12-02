@@ -567,7 +567,7 @@ func newTestAgents(t *testing.T, cli CLI) (*Agents, *workspace.Store) {
 
 // newTestStore keeps a test's workspaces in temp dirs.
 func newTestStore(t *testing.T) *workspace.Store {
-	return &workspace.Store{Root: t.TempDir(), PrivateRoot: t.TempDir()}
+	return &workspace.Store{Root: t.TempDir()}
 }
 
 // newTestWorkspace is a new workspace in a newTestStore.

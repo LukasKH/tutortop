@@ -10,10 +10,7 @@
 //	.tutortop/toolchains/<language>.yaml                                    languages the tutor set up (beyond the built-in ones)
 //	.tutortop/chat/<thread>.jsonl                                           one chat per thread, by its name (Thread)
 //	.tutortop/chat/<thread>/                                                pictures the learner attached in it
-//
-// Private files the learner and tutor shouldn't see (reference solutions,
-// hidden tests, quiz answers) live outside the workspace in the app
-// data dir.
+//	.tutortop/private/                                                      app-managed grading tests, hidden tests, reference solutions, quiz answers and last_run.json
 //
 // Progress is never stored. The app alone appends to attempts.jsonl
 // (attempts.go), and progress and activity are derived from it, so nothing
@@ -39,8 +36,10 @@ import (
 )
 
 type Store struct {
-	Root        string // public workspaces, ~/Tutortop
-	PrivateRoot string // ~/.local/share/tutortop/private
+	Root string // workspaces folder, ~/Tutortop
+	// LegacyPrivateRoot is the pre-consolidation ~/.local/share/tutortop/private
+	// folder, migrated into each workspace's .tutortop/private/ at startup.
+	LegacyPrivateRoot string
 
 	locks sync.Map // workspace id -> *wsState, shared by every Open of that id
 }
@@ -50,10 +49,10 @@ type wsState struct {
 	gen uint64 // writer generation; incremented on ClearUnsolved to reject saves from stopped writers
 }
 
-// NewStore keeps workspaces in root and their private files under the
-// user's data folder.
+// NewStore keeps workspaces in root and records the legacy private folder so
+// MigratePrivate can move existing workspaces' files into them on startup.
 func NewStore(root string) *Store {
-	return &Store{Root: root, PrivateRoot: filepath.Join(xdg.DataHome, "tutortop", "private")}
+	return &Store{Root: root, LegacyPrivateRoot: filepath.Join(xdg.DataHome, "tutortop", "private")}
 }
 
 // DefaultRoot is ~/Tutortop, the workspaces folder unless the learner picks another.
@@ -89,11 +88,15 @@ func (s *Store) Create(title, provider string) (*Workspace, error) {
 	base := slugify(title)
 	id := base
 	for i := 2; ; i++ {
-		// Private files are kept by id across workspaces folders, so a new
-		// workspace mustn't take an id whose private files are still around.
 		_, errDir := os.Stat(filepath.Join(s.Root, id))
-		_, errPrivate := os.Stat(filepath.Join(s.PrivateRoot, id))
-		if errors.Is(errDir, os.ErrNotExist) && errors.Is(errPrivate, os.ErrNotExist) {
+		legacyFree := true
+		if s.LegacyPrivateRoot != "" {
+			// Avoid taking an id whose unmigrated private files still live
+			// in the legacy folder for another workspaces root.
+			_, errLegacy := os.Stat(filepath.Join(s.LegacyPrivateRoot, id))
+			legacyFree = errors.Is(errLegacy, os.ErrNotExist)
+		}
+		if errors.Is(errDir, os.ErrNotExist) && legacyFree {
 			break
 		}
 		id = fmt.Sprintf("%s-%d", base, i)
@@ -125,7 +128,7 @@ func (s *Store) Open(id string) (*Workspace, error) {
 }
 
 // Delete removes a workspace for good: its folder, with the learner's code,
-// notes and learning records, and its private task files.
+// notes, learning records and app-managed task files.
 func (s *Store) Delete(id string) error {
 	w, err := s.Open(id)
 	if err != nil {
@@ -133,16 +136,17 @@ func (s *Store) Delete(id string) error {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err := os.RemoveAll(w.Dir); err != nil {
-		return err
+	err = os.RemoveAll(w.Dir)
+	if s.LegacyPrivateRoot != "" {
+		err = errors.Join(err, os.RemoveAll(filepath.Join(s.LegacyPrivateRoot, id)))
 	}
-	return os.RemoveAll(w.PrivateDir)
+	return err
 }
 
 func (s *Store) workspace(id string) *Workspace {
 	v, _ := s.locks.LoadOrStore(id, &wsState{gen: 1})
 	st := v.(*wsState)
-	return &Workspace{ID: id, Dir: filepath.Join(s.Root, id), PrivateDir: filepath.Join(s.PrivateRoot, id), mu: &st.mu, state: st}
+	return &Workspace{ID: id, Dir: filepath.Join(s.Root, id), mu: &st.mu, state: st}
 }
 
 type Summary struct {
@@ -172,10 +176,9 @@ type Meta struct {
 }
 
 type Workspace struct {
-	ID         string
-	Dir        string
-	PrivateDir string
-	Meta       Meta
+	ID   string
+	Dir  string
+	Meta Meta
 
 	// mu serialises changes that read-then-write (task numbering, plan
 	// revisions) and git commits. It's shared by every Workspace value with
@@ -278,9 +281,26 @@ func (w *Workspace) path(parts ...string) string {
 	return filepath.Join(append([]string{w.Dir}, parts...)...)
 }
 
-// private is a file outside the workspace that the learner and tutor don't see.
+// private is an app-managed file under .tutortop/private/ inside the workspace.
 func (w *Workspace) private(parts ...string) string {
-	return filepath.Join(append([]string{w.PrivateDir}, parts...)...)
+	return w.path(append([]string{".tutortop", "private"}, parts...)...)
+}
+
+// privateGitignore keeps per-run check output out of git so it doesn't churn
+// history or conflict when syncing across machines.
+const privateGitignore = "tasks/*/last_run.json\n"
+
+// ensurePrivateGitignore writes .tutortop/private/.gitignore whenever the
+// private directory exists.
+func (w *Workspace) ensurePrivateGitignore() {
+	p := w.private(".gitignore")
+	if b, err := os.ReadFile(p); err == nil && string(b) == privateGitignore {
+		return
+	}
+	if _, err := os.Stat(w.private()); err != nil {
+		return
+	}
+	_ = os.WriteFile(p, []byte(privateGitignore), 0o644) // best effort; git still works without it
 }
 
 func (w *Workspace) saveMeta() error {
@@ -306,6 +326,7 @@ func (w *Workspace) updateMeta(change func(m *Meta) bool) error {
 
 // commit is Commit for callers that already hold w.mu.
 func (w *Workspace) commit(msg string) {
+	w.ensurePrivateGitignore()
 	w.git("add", "-A")
 	w.git("-c", "user.name=Tutortop", "-c", "user.email=tutortop@localhost", "commit", "-q", "-m", msg)
 }

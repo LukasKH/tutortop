@@ -9,7 +9,7 @@ import (
 )
 
 // The tutor may read and change files inside the learner's workspace, except
-// under tasks/, which the app manages through create_task, and the settings
+// under tasks/ and .tutortop/, which the app manages, and the settings
 // for git and the agent CLIs (configPaths). It may use
 // Tutortop's MCP tools and the web, and, where Options.Subagents allows,
 // subagents that finish within the turn. It may not run commands, use other
@@ -18,8 +18,8 @@ import (
 // An adapter enforces this in two layers:
 //
 //  1. It starts the CLI so the CLI refuses what it can by itself: no shell,
-//     no writes under tasks/, configPaths or outside the workspace, only our
-//     MCP server.
+//     no writes under tasks/, .tutortop/, configPaths or outside the workspace,
+//     only our MCP server.
 //     Never a mode that approves everything.
 //  2. It answers every permission request the CLI still makes with
 //     [policy.allow], describing the call as a [Tool]. A request it can't
@@ -95,8 +95,11 @@ func (p policy) checkWrite(path string) error {
 		return fmt.Errorf("only files inside the learner's workspace can be changed (not %s)", path)
 	}
 	first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
-	if first == "tasks" {
+	if strings.EqualFold(first, "tasks") {
 		return fmt.Errorf("tasks are managed by the app; use create_task instead of editing %s", rel)
+	}
+	if strings.EqualFold(first, ".tutortop") {
+		return fmt.Errorf(".tutortop holds app state, which can't be changed from a conversation")
 	}
 	// Folding case: on macOS and Windows .Claude is .claude.
 	if i := slices.IndexFunc(configPaths, func(c string) bool { return strings.EqualFold(c, first) }); i >= 0 {

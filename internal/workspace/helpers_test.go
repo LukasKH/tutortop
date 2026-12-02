@@ -8,10 +8,10 @@ import (
 	"github.com/LukasKH/tutortop/internal/workspace"
 )
 
-// newWorkspace makes a workspace in temporary folders.
+// newWorkspace makes a workspace in a temporary folder.
 func newWorkspace(t *testing.T) *workspace.Workspace {
 	t.Helper()
-	s := &workspace.Store{Root: t.TempDir(), PrivateRoot: t.TempDir()}
+	s := &workspace.Store{Root: t.TempDir()}
 	w, err := s.Create("Learn Go", "claude")
 	if err != nil {
 		t.Fatal(err)

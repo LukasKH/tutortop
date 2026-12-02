@@ -38,11 +38,11 @@ func (a *testApp) caller(t testing.TB, w *workspace.Workspace, thread workspace.
 // appDirs are where an app keeps its workspaces and settings. Opening a
 // second app on the same dirs is a restart.
 type appDirs struct {
-	root, private, settings string
+	root, settings string
 }
 
 func tempDirs(t testing.TB) appDirs {
-	return appDirs{root: t.TempDir(), private: t.TempDir(), settings: filepath.Join(t.TempDir(), "settings.yaml")}
+	return appDirs{root: t.TempDir(), settings: filepath.Join(t.TempDir(), "settings.yaml")}
 }
 
 // newTestApp keeps a test's workspaces and settings in temp dirs. Its agents
@@ -61,7 +61,7 @@ const missingPage = "https://go.dev/made-up"
 // once at startup.)
 func newTestAppWith(t testing.TB, dirs appDirs, cli threads.CLI) *testApp {
 	t.Helper()
-	store := &workspace.Store{Root: dirs.root, PrivateRoot: dirs.private}
+	store := &workspace.Store{Root: dirs.root}
 	settingsStore := settings.NewStore(dirs.settings)
 	runner := sandbox.New()
 	tools, err := mcp.Start(runner, mcptest.Links(missingPage))

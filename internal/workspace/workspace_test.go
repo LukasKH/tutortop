@@ -11,9 +11,9 @@ import (
 )
 
 // A new workspace never takes an id that's still in use, including one whose
-// private files outlived its folder.
+// unmigrated legacy private files still exist.
 func TestCreatePicksFreeID(t *testing.T) {
-	s := &workspace.Store{Root: t.TempDir(), PrivateRoot: t.TempDir()}
+	s := &workspace.Store{Root: t.TempDir(), LegacyPrivateRoot: t.TempDir()}
 	create := func(title string) string {
 		t.Helper()
 		w, err := s.Create(title, "claude")
@@ -28,11 +28,11 @@ func TestCreatePicksFreeID(t *testing.T) {
 	if id := create("Learn Go"); id != "learn-go-2" {
 		t.Errorf("second id %q, want learn-go-2", id)
 	}
-	if err := os.MkdirAll(filepath.Join(s.PrivateRoot, "rust"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(s.LegacyPrivateRoot, "rust"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if id := create("Rust"); id != "rust-2" {
-		t.Errorf("id %q next to leftover private files, want rust-2", id)
+		t.Errorf("id %q next to leftover legacy private files, want rust-2", id)
 	}
 }
 
@@ -41,7 +41,7 @@ func TestCreatePicksFreeID(t *testing.T) {
 func TestNamesStayInsideTheWorkspace(t *testing.T) {
 	w := newWorkspace(t)
 	approve(t, w, "a")
-	s := &workspace.Store{Root: filepath.Dir(w.Dir), PrivateRoot: filepath.Dir(w.PrivateDir)}
+	s := &workspace.Store{Root: filepath.Dir(w.Dir)}
 	entries := []struct {
 		name string
 		call func(bad string) error
@@ -89,7 +89,7 @@ func TestNamesStayInsideTheWorkspace(t *testing.T) {
 // folder back.
 func TestAppendChatAfterDelete(t *testing.T) {
 	w := newWorkspace(t)
-	s := &workspace.Store{Root: filepath.Dir(w.Dir), PrivateRoot: filepath.Dir(w.PrivateDir)}
+	s := &workspace.Store{Root: filepath.Dir(w.Dir)}
 	if err := s.Delete(w.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestOwnToolchainOutranksANewBuiltin(t *testing.T) {
 // that aren't workspaces don't count, but one that can't be read fails the
 // call, as its toolchains would look unused and lose their images.
 func TestToolchainsInUse(t *testing.T) {
-	s := &workspace.Store{Root: t.TempDir(), PrivateRoot: t.TempDir()}
+	s := &workspace.Store{Root: t.TempDir()}
 	spec := func(language string) sandbox.ToolchainSpec {
 		return sandbox.ToolchainSpec{Language: language, Name: language, Dockerfile: "FROM docker.io/library/alpine:3", TestCommand: "true", TestFiles: "test_*"}
 	}
@@ -236,7 +236,7 @@ func TestPriorKnowledge(t *testing.T) {
 // objective's lesson or name when no unsolved task is written yet.
 func TestListSummaryNextFollowsPlanOrder(t *testing.T) {
 	w := newWorkspace(t)
-	s := &workspace.Store{Root: filepath.Dir(w.Dir), PrivateRoot: filepath.Dir(w.PrivateDir)}
+	s := &workspace.Store{Root: filepath.Dir(w.Dir)}
 	next := func() string {
 		t.Helper()
 		list, err := s.List()

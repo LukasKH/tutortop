@@ -53,9 +53,9 @@ func TestValidateSpec(t *testing.T) {
 	}
 }
 
-// Saved tasks and lessons keep their answers private: the reference, hidden
-// tests and quiz answers live outside the workspace, and grading
-// reads a private copy of the visible tests.
+// Saved tasks and lessons keep their answers under .tutortop/private/ rather
+// than in the public task/lesson folders, and grading reads the private copy
+// of the visible tests.
 func TestSaveTask(t *testing.T) {
 	w := newWorkspace(t)
 	approve(t, w, "a")
@@ -71,12 +71,19 @@ func TestSaveTask(t *testing.T) {
 	}
 	addLesson(t, w, "a")
 
+	privateRoot := filepath.Join(w.Dir, ".tutortop", "private")
 	err = filepath.WalkDir(w.Dir, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
 		}
+		if d.IsDir() {
+			if p == privateRoot || d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if strings.Contains(p, "hidden") || strings.Contains(p, "reference") {
-			t.Errorf("private file in the workspace: %s", p)
+			t.Errorf("private file outside .tutortop/private: %s", p)
 		}
 		if b, _ := os.ReadFile(p); strings.Contains(string(b), "One plus two is three") || strings.Contains(string(b), "answer:") {
 			t.Errorf("%s gives away a quiz answer", p)
