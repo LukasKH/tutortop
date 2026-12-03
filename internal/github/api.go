@@ -23,7 +23,7 @@ import (
 // defaultClientID is Tutortop's GitHub OAuth App client ID (public, no secret
 // needed for Device Flow). Override at build time with -ldflags or at runtime
 // with TUTORTOP_GITHUB_CLIENT_ID.
-var defaultClientID = ""
+var defaultClientID = "Ov23ligb5OAQ3q4avt8F"
 
 const (
 	defaultWebBase = "https://github.com"
