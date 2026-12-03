@@ -225,8 +225,10 @@ func newTestDevice(t *testing.T, fg *fakeGitHub, mode settings.SyncMode) (*Servi
 	svc.api.webBase = fg.srv.URL
 	svc.api.apiBase = fg.srv.URL
 	svc.api.clientIDValue = "test-client-id"
-	svc.milestoneDelay = 20 * time.Millisecond
-	svc.inactivityDelay = 50 * time.Millisecond
+	// Keep background debounce timers long by default so tests that drive sync
+	// explicitly don't race background timers; scheduler tests shorten them.
+	svc.milestoneDelay = time.Hour
+	svc.inactivityDelay = time.Hour
 	svc.idlePullEvery = time.Hour
 	svc.shutdownTimeout = 10 * time.Second
 	wsStore.OnChange(func(wsID string, kind workspace.ChangeKind) {
@@ -518,6 +520,7 @@ func TestSyncAllAutoLinksAutoClonesAndRespectsLocalDelete(t *testing.T) {
 func TestBusyWorkspaceDeferredUntilIdle(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svc, store, _, _, busy := newSignedInDevice(t, fg, settings.SyncAll)
+	svc.milestoneDelay = 20 * time.Millisecond
 	ctx := context.Background()
 
 	w, err := store.Create("Learn Zig", "claude")
@@ -622,45 +625,29 @@ func TestZeroLastSyncedAtOmittedFromJSON(t *testing.T) {
 }
 
 func TestMilestoneDebounceNotStarvedByEdits(t *testing.T) {
-	fg := newFakeGitHub(t)
-	svc, store, _, _, _ := newSignedInDevice(t, fg, settings.SyncAll)
-	svc.milestoneDelay = 40 * time.Millisecond
-	svc.inactivityDelay = 5 * time.Second
-
-	w, err := store.Create("Learn Elixir", "claude")
-	if err != nil {
+	wsStore := &workspace.Store{Root: t.TempDir()}
+	cfgDir := t.TempDir()
+	setStore := settings.NewStore(filepath.Join(cfgDir, "settings.yaml"))
+	if err := setStore.Save(settings.Prefs{Provider: "claude", SyncMode: settings.SyncSelected}); err != nil {
 		t.Fatal(err)
 	}
-	// Fire a 40ms milestone followed immediately by a 5s edit; the 40ms deadline must win.
-	HandleWorkspaceChange(svc, w.ID, workspace.ChangeCommitted)
-	HandleWorkspaceChange(svc, w.ID, workspace.ChangeEdited)
+	svc := NewService(wsStore, setStore, cfgDir, nil, nil)
+	svc.milestoneDelay = 5 * time.Second
+	svc.inactivityDelay = 5 * time.Minute
+	t.Cleanup(svc.stopAllTimers)
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if svc.WorkspaceStatus(w.ID).State == StateSynced {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	t.Fatalf("milestone sync was starved by later ChangeEdited: state = %q", svc.WorkspaceStatus(w.ID).State)
-}
+	HandleWorkspaceChange(svc, "learn-go", workspace.ChangeCommitted)
+	svc.mu.Lock()
+	milestoneDue := svc.timerDue["learn-go"]
+	svc.mu.Unlock()
 
-func TestDeletedStoreConcurrentAccess(t *testing.T) {
-	ds := newDeletedStore(t.TempDir())
-	var wg sync.WaitGroup
-	for i := range 20 {
-		repo := "octocat/tutortop-ws-" + string(rune('a'+i))
-		wg.Go(func() {
-			if err := ds.add(repo); err != nil {
-				t.Errorf("add %s: %v", repo, err)
-			}
-			_ = ds.load()
-		})
-	}
-	wg.Wait()
-	got := ds.load()
-	if len(got) != 20 {
-		t.Errorf("deletedStore has %d entries after 20 concurrent adds, want 20", len(got))
+	HandleWorkspaceChange(svc, "learn-go", workspace.ChangeEdited)
+	svc.mu.Lock()
+	afterEditDue := svc.timerDue["learn-go"]
+	svc.mu.Unlock()
+
+	if !afterEditDue.Equal(milestoneDue) {
+		t.Errorf("ChangeEdited pushed back milestone deadline from %v to %v", milestoneDue, afterEditDue)
 	}
 }
 

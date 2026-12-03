@@ -75,7 +75,7 @@ jobs:
           fi
       - name: Go tests
         if: steps.changes.outputs.changed == 'true'
-        run: go test -race -short -count=1 ./internal/...
+        run: go test -v -race -short -count=1 ./internal/...
       # Runs each benchmark once, so they keep working. Shared runners are too
       # noisy to compare timings; `wails3 task bench:compare` does that locally.
       - name: Benchmarks still run
@@ -129,7 +129,7 @@ jobs:
         run: npm run format:check
       - name: Tests
         if: steps.changes.outputs.changed == 'true'
-        run: npm test
+        run: npm test -- --reporter=verbose
       - name: Build
         if: steps.changes.outputs.changed == 'true'
         run: npm run build

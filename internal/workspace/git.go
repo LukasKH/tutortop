@@ -139,9 +139,13 @@ func (w *Workspace) RemoveOrigin(ctx context.Context) error {
 }
 
 // SyncRemote commits dirty files, fetches origin, reconciles branches, and
-// pushes. w.mu is held only for local commits and merges—never during network
-// fetch or push—so autosave and test runs stay responsive on slow networks.
+// pushes. syncMu serializes concurrent syncs on the same workspace while w.mu
+// is held only for local commits and merges—never during network fetch or
+// push—so autosave and test runs stay responsive on slow networks.
 func (w *Workspace) SyncRemote(ctx context.Context, token string, canMutate func() bool) (SyncResult, error) {
+	w.state.syncMu.Lock()
+	defer w.state.syncMu.Unlock()
+
 	branch, err := w.prepareLocal(ctx)
 	if err != nil {
 		return SyncResult{}, err
@@ -162,6 +166,9 @@ func (w *Workspace) SyncRemote(ctx context.Context, token string, canMutate func
 // (or the remote is empty). Used during app shutdown so quit never merges or
 // downloads new data.
 func (w *Workspace) PushOnly(ctx context.Context, token string) error {
+	w.state.syncMu.Lock()
+	defer w.state.syncMu.Unlock()
+
 	branch, err := w.prepareLocal(ctx)
 	if err != nil {
 		return err
@@ -189,6 +196,9 @@ func (w *Workspace) ResolveConflict(ctx context.Context, token string, choice Co
 	if !choice.Valid() {
 		return fmt.Errorf("unknown conflict choice %q", choice)
 	}
+	w.state.syncMu.Lock()
+	defer w.state.syncMu.Unlock()
+
 	branch, err := w.prepareLocal(ctx)
 	if err != nil {
 		return err

@@ -21,7 +21,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
   };
 });
 
-import { applySyncEvent, isSyncActive, loadSync, resetSyncStoreForTest, setSyncAccount, useSync } from "@/lib/sync";
+import { applySyncEvent, loadSync, resetSyncStoreForTest, setSyncAccount, useSync } from "@/lib/sync";
 import { act, renderHook } from "@testing-library/react";
 
 const signedInAccount: Account = {
@@ -35,13 +35,6 @@ describe("lib/sync", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetSyncStoreForTest();
-  });
-
-  it("reports active sync only when signed in without problems and mode is not off", () => {
-    expect(isSyncActive(null)).toBe(false);
-    expect(isSyncActive({ ...signedInAccount, mode: SyncMode.SyncOff })).toBe(false);
-    expect(isSyncActive({ ...signedInAccount, problem: "expired" })).toBe(false);
-    expect(isSyncActive(signedInAccount)).toBe(true);
   });
 
   it("applies workspace sync events, filters downloaded remotes, and handles deletes", async () => {

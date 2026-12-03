@@ -65,8 +65,9 @@ type Store struct {
 }
 
 type wsState struct {
-	mu  sync.Mutex
-	gen uint64 // writer generation; incremented on ClearUnsolved to reject saves from stopped writers
+	syncMu sync.Mutex // serializes remote git syncs (fetch/push) without blocking local saves
+	mu     sync.Mutex
+	gen    uint64 // writer generation; incremented on ClearUnsolved to reject saves from stopped writers
 }
 
 // NewStore keeps workspaces in root and records the legacy private folder so
@@ -171,9 +172,11 @@ func (s *Store) Delete(id string) error {
 	if err != nil {
 		return fmt.Errorf("workspace %s not found", id)
 	}
-	// Notify listeners (such as GitHub sync) before acquiring w.mu and removing
+	// Notify listeners (such as GitHub sync) before acquiring locks and removing
 	// files so they can read origin metadata and cancel pending timers cleanly.
 	s.notify(id, ChangeDeleted)
+	w.state.syncMu.Lock()
+	defer w.state.syncMu.Unlock()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	err = os.RemoveAll(w.Dir)
