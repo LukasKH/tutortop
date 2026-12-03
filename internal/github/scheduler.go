@@ -20,6 +20,14 @@ const (
 	defaultShutdownTimeout = 10 * time.Second
 )
 
+// syncKind is why a background sync was scheduled.
+type syncKind int
+
+const (
+	syncMilestone  syncKind = iota // a commit: sync soon
+	syncInactivity                 // an edit: sync once the learner pauses
+)
+
 // Start launches startup sync and the background idle-pull loop. Defined as a
 // package function (not a method on Service) so Wails does not bind it as a
 // frontend RPC.
@@ -39,9 +47,9 @@ func Start(s *Service) {
 func HandleWorkspaceChange(s *Service, wsID string, kind workspace.ChangeKind) {
 	switch kind {
 	case workspace.ChangeCommitted:
-		s.scheduleSync(wsID, s.sched.milestoneDelay)
+		s.scheduleSync(wsID, syncMilestone)
 	case workspace.ChangeEdited:
-		s.scheduleSync(wsID, s.sched.inactivityDelay)
+		s.scheduleSync(wsID, syncInactivity)
 	case workspace.ChangeDeleted:
 		s.onWorkspaceDeleted(wsID)
 	}
@@ -53,7 +61,7 @@ func NotifyIdle(s *Service, wsID string) {
 	if !s.sched.takePendingBusy(wsID) {
 		return
 	}
-	s.scheduleSync(wsID, s.sched.milestoneDelay)
+	s.scheduleSync(wsID, syncMilestone)
 }
 
 // NotifySettingsChanged informs the frontend when SyncMode changes in Settings
@@ -122,11 +130,11 @@ func (s *Service) idleLoop() {
 	}
 }
 
-func (s *Service) scheduleSync(wsID string, delay time.Duration) {
+func (s *Service) scheduleSync(wsID string, kind syncKind) {
 	if s.settings.Load().SyncMode == settings.SyncOff {
 		return
 	}
-	s.sched.schedule(wsID, delay, func(ctx context.Context) {
+	s.sched.schedule(wsID, kind, func(ctx context.Context) {
 		s.syncIfIdle(ctx, wsID)
 	})
 }
@@ -148,7 +156,7 @@ func (s *Service) syncIfIdle(ctx context.Context, wsID string) {
 	if err != nil {
 		return
 	}
-	_, _ = s.syncWorkspace(ctx, w, rec, mode, checkBusy) // status event reports any failure
+	_, _ = s.syncWorkspace(ctx, w, rec, mode, backgroundSync) // status event reports any failure
 }
 
 func (s *Service) flushOnShutdown(ctx context.Context, rec tokenRecord) {
@@ -165,6 +173,10 @@ func (s *Service) flushOnShutdown(ctx context.Context, rec tokenRecord) {
 		wg.Go(func() {
 			w, err := s.store.Open(id)
 			if err != nil || w.OriginURL(ctx) == "" {
+				return
+			}
+			if _, err := s.verifyOrigin(ctx, w, rec); err != nil {
+				log.Printf("shutdown github flush %s: %v", id, err)
 				return
 			}
 			if err := w.PushOnly(ctx, rec.Token); err != nil {
@@ -194,6 +206,13 @@ func (s *Service) onWorkspaceDeleted(wsID string) {
 	events.Emit(events.SyncChanged, events.Sync{Workspace: wsID, Deleted: true})
 }
 
+// pendingSync is a scheduled background sync waiting on its timer.
+type pendingSync struct {
+	timer *time.Timer
+	due   time.Time
+	kind  syncKind
+}
+
 // scheduler owns debounce timers, busy-retry flags, and the lifecycle of
 // background sync goroutines under its own lock.
 type scheduler struct {
@@ -204,8 +223,7 @@ type scheduler struct {
 	shutdownTimeout time.Duration
 
 	mu          sync.Mutex
-	timers      map[string]*time.Timer
-	timerDue    map[string]time.Time
+	timers      map[string]*pendingSync
 	pendingBusy map[string]bool
 	stopped     bool
 
@@ -222,8 +240,7 @@ func newScheduler() *scheduler {
 		inactivityDelay: defaultInactivityDelay,
 		idlePullEvery:   defaultIdlePullEvery,
 		shutdownTimeout: defaultShutdownTimeout,
-		timers:          map[string]*time.Timer{},
-		timerDue:        map[string]time.Time{},
+		timers:          map[string]*pendingSync{},
 		pendingBusy:     map[string]bool{},
 		runCtx:          runCtx,
 		stopRun:         stopRun,
@@ -246,26 +263,32 @@ func (sc *scheduler) goRun(fn func()) {
 	}()
 }
 
-func (sc *scheduler) schedule(wsID string, delay time.Duration, run func(ctx context.Context)) {
-	due := time.Now().Add(delay)
+// schedule debounces a background sync of wsID. Each edit restarts the
+// inactivity wait, but nothing pushes back a pending milestone sync, and a
+// milestone replaces a pending inactivity sync.
+func (sc *scheduler) schedule(wsID string, kind syncKind, run func(ctx context.Context)) {
+	delay := sc.inactivityDelay
+	if kind == syncMilestone {
+		delay = sc.milestoneDelay
+	}
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	if sc.stopped {
 		return
 	}
-	// Never let a longer inactivity timer (5m) push back an already-pending
-	// shorter milestone timer (5s).
-	if prevDue, ok := sc.timerDue[wsID]; ok && prevDue.Before(due) {
-		return
-	}
 	if prev := sc.timers[wsID]; prev != nil {
-		prev.Stop()
+		if prev.kind == syncMilestone {
+			return
+		}
+		prev.timer.Stop()
 	}
-	sc.timerDue[wsID] = due
-	sc.timers[wsID] = time.AfterFunc(delay, func() {
+	p := &pendingSync{due: time.Now().Add(delay), kind: kind}
+	sc.timers[wsID] = p
+	p.timer = time.AfterFunc(delay, func() {
 		sc.mu.Lock()
-		delete(sc.timerDue, wsID)
-		delete(sc.timers, wsID)
+		if sc.timers[wsID] == p { // a timer that fired while being replaced must not drop its successor
+			delete(sc.timers, wsID)
+		}
 		sc.mu.Unlock()
 		sc.goRun(func() {
 			ctx, cancel := context.WithTimeout(sc.runCtx, 45*time.Second)
@@ -277,11 +300,10 @@ func (sc *scheduler) schedule(wsID string, delay time.Duration, run func(ctx con
 
 func (sc *scheduler) cancel(wsID string) {
 	sc.mu.Lock()
-	if t := sc.timers[wsID]; t != nil {
-		t.Stop()
+	if p := sc.timers[wsID]; p != nil {
+		p.timer.Stop()
 		delete(sc.timers, wsID)
 	}
-	delete(sc.timerDue, wsID)
 	delete(sc.pendingBusy, wsID)
 	sc.mu.Unlock()
 }
@@ -333,14 +355,16 @@ func (sc *scheduler) takePendingBusy(wsID string) bool {
 func (sc *scheduler) deadline(wsID string) time.Time {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
-	return sc.timerDue[wsID]
+	if p := sc.timers[wsID]; p != nil {
+		return p.due
+	}
+	return time.Time{}
 }
 
 func (sc *scheduler) resetLocked() {
-	for id, t := range sc.timers {
-		t.Stop()
+	for id, p := range sc.timers {
+		p.timer.Stop()
 		delete(sc.timers, id)
 	}
-	clear(sc.timerDue)
 	clear(sc.pendingBusy)
 }

@@ -82,7 +82,10 @@ func (a *authSession) startSignIn(ctx context.Context) (DeviceCode, error) {
 	return DeviceCode{UserCode: da.UserCode, VerificationURI: da.VerificationURI}, nil
 }
 
-func (a *authSession) finishSignIn(ctx context.Context) (string, error) {
+// finishSignIn polls until the learner approves the device code, then saves
+// the token and calls onSignedIn, both only if no later sign-in or sign-out
+// superseded this flow.
+func (a *authSession) finishSignIn(ctx context.Context, onSignedIn func()) (string, error) {
 	pollCtx, cancel := context.WithCancel(ctx)
 	a.mu.Lock()
 	da := a.pending
@@ -119,25 +122,42 @@ func (a *authSession) finishSignIn(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("reading GitHub account: %w", err)
 	}
 	rec.User = user
-	if err := a.tokens.save(rec); err != nil {
+	if err := a.commitSignIn(pollCtx, myGen, rec, onSignedIn); err != nil {
 		return "", err
 	}
-	a.mu.Lock()
-	a.pending = nil
-	a.expired = false
-	a.mu.Unlock()
 	return user, nil
 }
 
-func (a *authSession) signOut() error {
+// commitSignIn saves a finished flow's token. Checking the flow is still
+// current under mu, which signOut and later flows take to supersede it, keeps
+// a sign-out from landing between the check and the save and being undone.
+func (a *authSession) commitSignIn(pollCtx context.Context, gen uint64, rec tokenRecord, onSignedIn func()) error {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.gen != gen || pollCtx.Err() != nil {
+		return errors.New("GitHub sign-in was cancelled")
+	}
+	if err := a.tokens.save(rec); err != nil {
+		return err
+	}
 	a.pending = nil
 	a.expired = false
+	onSignedIn()
+	return nil
+}
+
+func (a *authSession) signOut() error {
+	// Clearing under mu, like commitSignIn saves, keeps sign-out atomic
+	// against a sign-in flow finishing.
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.pending = nil
+	a.expired = false
+	a.gen++ // supersede any sign-in still between polling and saving
 	if a.cancel != nil {
 		a.cancel()
 		a.cancel = nil
 	}
-	a.mu.Unlock()
 	return a.tokens.clear()
 }
 

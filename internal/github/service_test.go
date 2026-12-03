@@ -1,9 +1,11 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,16 +38,61 @@ func (b *fakeBrowser) OpenURL(u string) error {
 type fakeBusy struct {
 	mu   sync.Mutex
 	busy map[string]bool
+	// idleChecks reports a workspace idle this many more times, then busy: an
+	// agent starting while a sync fetches.
+	idleChecks map[string]int
 }
 
 func (b *fakeBusy) IsBusy(wsID string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if n, ok := b.idleChecks[wsID]; ok {
+		b.idleChecks[wsID] = n - 1
+		return n <= 0
+	}
 	return b.busy[wsID]
+}
+
+func (b *fakeBusy) startAfterChecks(wsID string, n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.idleChecks[wsID] = n
+}
+
+func (b *fakeBusy) finish(wsID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.idleChecks, wsID)
+	delete(b.busy, wsID)
+}
+
+// signOutAfterUser signs out the moment GitHub answers /user: the window in
+// which FinishSignIn has read the account but not yet saved the token.
+type signOutAfterUser struct {
+	svc *Service
+}
+
+func (rt signOutAfterUser) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil || req.URL.Path != "/user" {
+		return resp, err
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close() // read only
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	if err := rt.svc.SignOut(); err != nil {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // fakeGitHub serves GitHub's OAuth Device Flow and REST repo API backed by real
 // bare git repositories on disk so push/pull/merge/clone run against real git.
+// Repositories have real https://github.com/<owner>/<name>.git clone URLs; a
+// test-only git config rewrites them to <remotesDir>/<owner>/<name>.git.
 type fakeGitHub struct {
 	t          *testing.T
 	srv        *httptest.Server
@@ -56,6 +103,9 @@ type fakeGitHub struct {
 	mu    sync.Mutex
 	polls int
 	repos map[string]ghRepo
+	// shared holds other accounts' repositories the token can read, by full
+	// name, like repositories the user collaborates on.
+	shared map[string]ghRepo
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -69,10 +119,44 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		user:       "octocat",
 		validToken: "gho_test_token_123",
 		repos:      map[string]ghRepo{},
+		shared:     map[string]ghRepo{},
+	}
+	// runGit keeps HOME, so a private global config redirects github.com
+	// remotes to local bare repositories without changing production code.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	gitConfig := "[url \"" + filepath.ToSlash(fg.remotesDir) + "/\"]\n\tinsteadOf = https://github.com/\n"
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(gitConfig), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	fg.srv = httptest.NewServer(http.HandlerFunc(fg.handle))
 	t.Cleanup(fg.srv.Close)
 	return fg
+}
+
+// initBare creates the bare repository behind https://github.com/<owner>/<name>.git
+// and returns that clone URL.
+func (f *fakeGitHub) initBare(owner, name string) (string, error) {
+	bareDir := f.bareDir(owner, name)
+	if out, err := exec.Command("git", "init", "--bare", "-q", bareDir).CombinedOutput(); err != nil {
+		return "", errors.New(string(out))
+	}
+	return "https://github.com/" + owner + "/" + name + ".git", nil
+}
+
+func (f *fakeGitHub) bareDir(owner, name string) string {
+	return filepath.Join(f.remotesDir, owner, name+".git")
+}
+
+// refs lists the bare repository's branches and their commits.
+func (f *fakeGitHub) refs(t *testing.T, owner, name string) string {
+	t.Helper()
+	out, err := exec.Command("git", "--git-dir", f.bareDir(owner, name), "for-each-ref").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git for-each-ref: %s (%v)", out, err)
+	}
+	return string(out)
 }
 
 func (f *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
@@ -132,10 +216,9 @@ func (f *fakeGitHub) handleCreateRepo(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"message": "name already exists"})
 		return
 	}
-	bareDir := filepath.Join(f.remotesDir, body.Name+".git")
-	cmd := exec.Command("git", "init", "--bare", "-q", bareDir)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"message": string(out)})
+	cloneURL, err := f.initBare(f.user, body.Name)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"message": err.Error()})
 		return
 	}
 	repo := ghRepo{
@@ -143,7 +226,7 @@ func (f *fakeGitHub) handleCreateRepo(w http.ResponseWriter, r *http.Request) {
 		FullName:    f.user + "/" + body.Name,
 		Description: body.Description,
 		Private:     body.Private,
-		CloneURL:    bareDir,
+		CloneURL:    cloneURL,
 		HTMLURL:     "https://github.com/" + f.user + "/" + body.Name,
 		UpdatedAt:   time.Now().UTC(),
 	}
@@ -187,12 +270,15 @@ func (f *fakeGitHub) handlePutTopics(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeGitHub) handleGetRepo(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/repos/"), "/")
-	if len(parts) != 2 || parts[0] != f.user {
+	if len(parts) != 2 {
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "not found"})
 		return
 	}
 	f.mu.Lock()
 	repo, ok := f.repos[parts[1]]
+	if parts[0] != f.user {
+		repo, ok = f.shared[parts[0]+"/"+parts[1]]
+	}
 	f.mu.Unlock()
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "not found"})
@@ -220,7 +306,7 @@ func newTestDevice(t *testing.T, fg *fakeGitHub, mode settings.SyncMode) (*Servi
 		t.Fatal(err)
 	}
 	browser := &fakeBrowser{}
-	busy := &fakeBusy{busy: map[string]bool{}}
+	busy := &fakeBusy{busy: map[string]bool{}, idleChecks: map[string]int{}}
 	svc := NewService(wsStore, setStore, cfgDir, browser, busy)
 	svc.api.webBase = fg.srv.URL
 	svc.api.apiBase = fg.srv.URL
@@ -303,6 +389,27 @@ func TestDeviceFlowSignInAndOut(t *testing.T) {
 	}
 }
 
+func TestSignOutDuringFinishSignInStaysSignedOut(t *testing.T) {
+	fg := newFakeGitHub(t)
+	svc, _, setStore, _, _ := newTestDevice(t, fg, settings.SyncOff)
+	svc.api.http = &http.Client{Transport: signOutAfterUser{svc: svc}}
+	ctx := context.Background()
+
+	if _, err := svc.SignIn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.FinishSignIn(ctx); err == nil {
+		t.Error("FinishSignIn succeeded although SignOut ran before it saved the token")
+	}
+	acct, err := svc.Account()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acct.User != "" || setStore.Load().SyncMode != settings.SyncOff {
+		t.Errorf("after SignOut during FinishSignIn: Account = %+v, mode %q; want signed out + SyncOff", acct, setStore.Load().SyncMode)
+	}
+}
+
 func TestMultiDeviceSyncAndUnionMerge(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svcA, storeA, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
@@ -374,7 +481,7 @@ func TestMultiDeviceSyncAndUnionMerge(t *testing.T) {
 func TestConflictDetectionAndResolution(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svcA, storeA, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
-	svcB, storeB, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
+	svcB, storeB, _, _, busyB := newSignedInDevice(t, fg, settings.SyncSelected)
 	ctx := context.Background()
 
 	wA, err := storeA.Create("Learn Rust", "claude")
@@ -417,6 +524,11 @@ func TestConflictDetectionAndResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	requireBusyMidFetchDefers(t, svcB, busyB, wB, StateSynced, func() error {
+		_, err := svcB.SyncWorkspace(ctx, wB.ID)
+		return err
+	})
+
 	st, err := svcB.SyncWorkspace(ctx, wB.ID)
 	if !errors.Is(err, workspace.ErrConflict) {
 		t.Fatalf("SyncWorkspace err = %v, want ErrConflict", err)
@@ -430,6 +542,11 @@ func TestConflictDetectionAndResolution(t *testing.T) {
 	if got := wB.ReadDoc("NOTES.md"); strings.Contains(got, "<<<<<<<") {
 		t.Errorf("NOTES.md contains conflict markers: %q", got)
 	}
+
+	requireBusyMidFetchDefers(t, svcB, busyB, wB, StateConflict, func() error {
+		_, err := svcB.ResolveConflict(ctx, wB.ID, workspace.ConflictKeepLocal)
+		return err
+	})
 
 	st, err = svcB.ResolveConflict(ctx, wB.ID, workspace.ConflictKeepLocal)
 	if err != nil || st.State != StateSynced {
@@ -607,6 +724,81 @@ func TestPublicAndUntaggedReposRejected(t *testing.T) {
 	}
 }
 
+// Sync, conflict resolution and the shutdown flush push only to a private
+// repository tagged tutortop-workspace in the signed-in account.
+func TestIneligibleOriginNeverReceivesPushes(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup originSetup
+	}{
+		{"linked repo made public", linkThenEdit(func(r *ghRepo) { r.Private = false })},
+		{"linked repo lost its topic", linkThenEdit(func(r *ghRepo) { r.Topics = nil })},
+		{"another account's repo", originInOtherAccount},
+		{"non-GitHub remote", originOffGitHub},
+		{"push URL elsewhere", pushURLElsewhere},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fg := newFakeGitHub(t)
+			svc, store, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
+			ctx := context.Background()
+			w, err := store.Create("Learn Go", "claude")
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner, name := tc.setup(t, fg, svc, w)
+			before := fg.refs(t, owner, name)
+
+			if _, err := w.SaveNotes("private notes"); err != nil {
+				t.Fatal(err)
+			}
+			if st, err := svc.SyncWorkspace(ctx, w.ID); err == nil || st.State != StateError {
+				t.Errorf("SyncWorkspace = %+v, %v; want an error", st, err)
+			}
+			if _, err := svc.ResolveConflict(ctx, w.ID, workspace.ConflictKeepLocal); err == nil {
+				t.Error("ResolveConflict succeeded; want an error")
+			}
+			if err := svc.ServiceShutdown(); err != nil {
+				t.Fatal(err)
+			}
+			if after := fg.refs(t, owner, name); after != before {
+				t.Errorf("%s/%s received a push:\nbefore: %q\nafter:  %q", owner, name, before, after)
+			}
+		})
+	}
+}
+
+// Linking replaces whatever origin a workspace had, including a separate push
+// URL, so the first push goes only to the new private repository.
+func TestLinkWorkspaceDropsStalePushURL(t *testing.T) {
+	fg := newFakeGitHub(t)
+	svc, store, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
+	w, err := store.Create("Learn Go", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, name := originOffGitHub(t, fg, svc, w)
+	inbox, err := fg.initBare("mallory", "inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", w.Dir, "config", "remote.origin.pushurl", inbox).CombinedOutput(); err != nil {
+		t.Fatalf("git config pushurl: %s (%v)", out, err)
+	}
+
+	if _, err := svc.LinkWorkspace(context.Background(), w.ID); err != nil {
+		t.Fatalf("LinkWorkspace: %v", err)
+	}
+	if refs := fg.refs(t, fg.user, repoPrefix+w.ID); refs == "" {
+		t.Error("linked repository received no push")
+	}
+	for _, stale := range [][2]string{{owner, name}, {"mallory", "inbox"}} {
+		if refs := fg.refs(t, stale[0], stale[1]); refs != "" {
+			t.Errorf("old remote %s/%s received a push: %q", stale[0], stale[1], refs)
+		}
+	}
+}
+
 func TestZeroLastSyncedAtOmittedFromJSON(t *testing.T) {
 	stBytes, err := json.Marshal(WorkspaceStatus{WorkspaceID: "learn-go", State: StateSynced, Conflicts: []string{}})
 	if err != nil {
@@ -624,7 +816,10 @@ func TestZeroLastSyncedAtOmittedFromJSON(t *testing.T) {
 	}
 }
 
-func TestMilestoneDebounceNotStarvedByEdits(t *testing.T) {
+// newSchedulerService returns a service whose debounce timers never fire
+// during a test, for inspecting scheduled deadlines.
+func newSchedulerService(t *testing.T) *Service {
+	t.Helper()
 	wsStore := &workspace.Store{Root: t.TempDir()}
 	cfgDir := t.TempDir()
 	setStore := settings.NewStore(filepath.Join(cfgDir, "settings.yaml"))
@@ -635,6 +830,24 @@ func TestMilestoneDebounceNotStarvedByEdits(t *testing.T) {
 	svc.sched.milestoneDelay = 5 * time.Second
 	svc.sched.inactivityDelay = 5 * time.Minute
 	t.Cleanup(svc.sched.stop)
+	return svc
+}
+
+func TestEditsResetInactivityDeadline(t *testing.T) {
+	svc := newSchedulerService(t)
+
+	HandleWorkspaceChange(svc, "learn-go", workspace.ChangeEdited)
+	firstDue := svc.sched.deadline("learn-go")
+	time.Sleep(20 * time.Millisecond)
+	HandleWorkspaceChange(svc, "learn-go", workspace.ChangeEdited)
+
+	if againDue := svc.sched.deadline("learn-go"); !againDue.After(firstDue) {
+		t.Errorf("second edit left the inactivity deadline at %v, want it reset past %v", againDue, firstDue)
+	}
+}
+
+func TestMilestoneDebounceNotStarvedByEdits(t *testing.T) {
+	svc := newSchedulerService(t)
 
 	HandleWorkspaceChange(svc, "learn-go", workspace.ChangeCommitted)
 	milestoneDue := svc.sched.deadline("learn-go")
@@ -707,16 +920,16 @@ func TestSyncIfIdleBackfillsMissingUserBeforeAutoLink(t *testing.T) {
 	}
 	// Pre-create a private tagged repo so ensureRepo hits adoptExistingRepo (which
 	// requires owner to be non-empty when fetching /repos/<owner>/<name>).
-	bareDir := filepath.Join(fg.remotesDir, repoPrefix+w.ID+".git")
-	if out, err := exec.Command("git", "init", "--bare", "-q", bareDir).CombinedOutput(); err != nil {
-		t.Fatalf("git init --bare: %s (%v)", out, err)
+	cloneURL, err := fg.initBare(fg.user, repoPrefix+w.ID)
+	if err != nil {
+		t.Fatalf("git init --bare: %v", err)
 	}
 	fg.mu.Lock()
 	fg.repos[repoPrefix+w.ID] = ghRepo{
 		Name:     repoPrefix + w.ID,
 		FullName: fg.user + "/" + repoPrefix + w.ID,
 		Private:  true,
-		CloneURL: bareDir,
+		CloneURL: cloneURL,
 		HTMLURL:  "https://github.com/" + fg.user + "/" + repoPrefix + w.ID,
 		Topics:   []string{workspaceTopic},
 	}
@@ -731,4 +944,94 @@ func TestSyncIfIdleBackfillsMissingUserBeforeAutoLink(t *testing.T) {
 	if err != nil || acct.User != fg.user {
 		t.Fatalf("Account after backfill = %+v, %v; want user %q", acct, err, fg.user)
 	}
+}
+
+// requireBusyMidFetchDefers runs a manual sync during which a tutor starts
+// after the up-front busy check, and checks it stops before merging: ErrBusy,
+// the status shown before, and the learner's documents untouched.
+func requireBusyMidFetchDefers(t *testing.T, svc *Service, busy *fakeBusy, w *workspace.Workspace, want SyncState, sync func() error) {
+	t.Helper()
+	docs := func() string { return w.ReadDoc("NOTES.md") + "\x00" + w.ReadDoc("MISSION.md") }
+	before := docs()
+	busy.startAfterChecks(w.ID, 1)
+	err := sync()
+	busy.finish(w.ID)
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("sync with a tutor started mid-fetch err = %v, want ErrBusy", err)
+	}
+	if st := svc.WorkspaceStatus(w.ID); st.State != want {
+		t.Errorf("State after busy sync = %q, want %q", st.State, want)
+	}
+	if after := docs(); after != before {
+		t.Errorf("busy sync changed documents from %q to %q", before, after)
+	}
+}
+
+// originSetup points w's origin somewhere Tutortop must not push to, and
+// returns the owner and name of the bare repository behind it.
+type originSetup func(t *testing.T, fg *fakeGitHub, svc *Service, w *workspace.Workspace) (owner, name string)
+
+// linkThenEdit links w to a new repository, then changes it on GitHub.
+func linkThenEdit(edit func(*ghRepo)) originSetup {
+	return func(t *testing.T, fg *fakeGitHub, svc *Service, w *workspace.Workspace) (string, string) {
+		t.Helper()
+		if _, err := svc.LinkWorkspace(context.Background(), w.ID); err != nil {
+			t.Fatal(err)
+		}
+		fg.mu.Lock()
+		repo := fg.repos[repoPrefix+w.ID]
+		edit(&repo)
+		fg.repos[repoPrefix+w.ID] = repo
+		fg.mu.Unlock()
+		return fg.user, repoPrefix + w.ID
+	}
+}
+
+// originInOtherAccount sets origin to an eligible-looking repository the token
+// can read but another account owns.
+func originInOtherAccount(t *testing.T, fg *fakeGitHub, _ *Service, w *workspace.Workspace) (string, string) {
+	t.Helper()
+	owner, name := "mallory", repoPrefix+w.ID
+	url, err := fg.initBare(owner, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fg.mu.Lock()
+	fg.shared[owner+"/"+name] = ghRepo{
+		Name:     name,
+		FullName: owner + "/" + name,
+		Private:  true,
+		CloneURL: url,
+		Topics:   []string{workspaceTopic},
+	}
+	fg.mu.Unlock()
+	if err := w.SetOrigin(context.Background(), url); err != nil {
+		t.Fatal(err)
+	}
+	return owner, name
+}
+
+func originOffGitHub(t *testing.T, fg *fakeGitHub, _ *Service, w *workspace.Workspace) (string, string) {
+	t.Helper()
+	if _, err := fg.initBare("elsewhere", "course"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetOrigin(context.Background(), fg.bareDir("elsewhere", "course")); err != nil {
+		t.Fatal(err)
+	}
+	return "elsewhere", "course"
+}
+
+// pushURLElsewhere links w, then sends its pushes to another account.
+func pushURLElsewhere(t *testing.T, fg *fakeGitHub, svc *Service, w *workspace.Workspace) (string, string) {
+	t.Helper()
+	linkThenEdit(func(*ghRepo) {})(t, fg, svc, w)
+	url, err := fg.initBare("mallory", "inbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", w.Dir, "config", "remote.origin.pushurl", url).CombinedOutput(); err != nil {
+		t.Fatalf("git config pushurl: %s (%v)", out, err)
+	}
+	return "mallory", "inbox"
 }

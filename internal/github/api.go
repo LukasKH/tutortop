@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -351,6 +352,19 @@ func parseRepoFullName(fullName string) (owner, name, wsID string, err error) {
 		return "", "", "", fmt.Errorf("invalid workspace repository %q", fullName)
 	}
 	return owner, name, wsID, nil
+}
+
+// githubRepoPath matches the owner/name part of a GitHub repository URL.
+var githubRepoPath = regexp.MustCompile(`^([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)$`)
+
+// parseGitHubRemote splits an https://github.com/<owner>/<name>[.git] remote
+// URL. Any other host, scheme, credentials or path shape is rejected.
+func parseGitHubRemote(remoteURL string) (owner, name string, ok bool) {
+	m := githubRepoPath.FindStringSubmatch(repoFullName(remoteURL))
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
 }
 
 // repoFullName extracts "owner/name" from a GitHub HTTPS remote URL, or "" for

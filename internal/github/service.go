@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,11 +41,13 @@ const (
 	StateError    SyncState = "error"    // last sync failed (e.g. offline)
 )
 
-type busyPolicy int
+// syncTrigger says who started a sync, which decides what happens when an
+// agent thread becomes busy before git touches the working tree.
+type syncTrigger int
 
 const (
-	checkBusy  busyPolicy = iota // defer if an agent thread is running
-	ignoreBusy                   // manual call already checked or user forced
+	backgroundSync syncTrigger = iota // defer until the workspace is idle
+	manualSync                        // the learner asked; report ErrBusy
 )
 
 // Account is the GitHub sync setup shown in Settings and Home.
@@ -126,21 +129,24 @@ func (s *Service) SignIn(ctx context.Context) (DeviceCode, error) {
 // FinishSignIn opens GitHub's verification page and polls until the learner
 // approves the device code or it expires.
 func (s *Service) FinishSignIn(ctx context.Context) (Account, error) {
-	user, err := s.auth.finishSignIn(ctx)
+	var mode settings.SyncMode
+	user, err := s.auth.finishSignIn(ctx, func() {
+		prefs := s.settings.Load()
+		if prefs.SyncMode == settings.SyncOff {
+			prefs.SyncMode = settings.SyncSelected
+			_ = s.settings.Save(prefs) // best effort; sign-in still succeeded
+		}
+		mode = prefs.SyncMode
+	})
 	if err != nil {
 		return Account{}, err
-	}
-	prefs := s.settings.Load()
-	if prefs.SyncMode == settings.SyncOff {
-		prefs.SyncMode = settings.SyncSelected
-		_ = s.settings.Save(prefs) // best effort; sign-in still succeeded
 	}
 	events.Emit(events.SyncChanged, events.Sync{})
 	return Account{
 		Configured:   true,
 		GitInstalled: workspace.GitAvailable(),
 		User:         user,
-		Mode:         prefs.SyncMode,
+		Mode:         mode,
 	}, nil
 }
 
@@ -206,7 +212,7 @@ func (s *Service) LinkWorkspace(ctx context.Context, wsID string) (WorkspaceStat
 	if err != nil {
 		return WorkspaceStatus{}, err
 	}
-	return s.linkAndSync(ctx, w, rec, ignoreBusy)
+	return s.linkAndSync(ctx, w, rec, manualSync)
 }
 
 // UnlinkWorkspace removes the local origin remote without deleting the GitHub
@@ -229,7 +235,7 @@ func (s *Service) SyncWorkspace(ctx context.Context, wsID string) (WorkspaceStat
 	if err != nil {
 		return WorkspaceStatus{}, err
 	}
-	return s.syncWorkspace(ctx, w, rec, s.settings.Load().SyncMode, ignoreBusy)
+	return s.syncWorkspace(ctx, w, rec, s.settings.Load().SyncMode, manualSync)
 }
 
 // SyncAll syncs every linked workspace. In SyncAll mode it also links unlinked
@@ -267,7 +273,7 @@ func (s *Service) SyncAll(ctx context.Context) error {
 			if err != nil {
 				return
 			}
-			if _, err := s.syncWorkspace(ctx, w, rec, mode, checkBusy); err != nil {
+			if _, err := s.syncWorkspace(ctx, w, rec, mode, backgroundSync); err != nil {
 				mu.Lock()
 				errs = append(errs, err)
 				mu.Unlock()
@@ -294,19 +300,30 @@ func (s *Service) ResolveConflict(ctx context.Context, wsID string, choice works
 	if err != nil {
 		return WorkspaceStatus{}, err
 	}
-	repoURL := repoHTMLURL(w.OriginURL(ctx))
+	repo, err := s.verifyOrigin(ctx, w, rec)
+	if err != nil {
+		return s.failStatus(wsID, repoHTMLURL(w.OriginURL(ctx)), err), err
+	}
+	repoURL := repo.HTMLURL
+	prev, hadPrev := s.cachedStatus(wsID)
 	s.setStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateSyncing, RepoURL: repoURL})
-	if err := w.ResolveConflict(ctx, rec.Token, choice); err != nil {
+	res, err := w.ResolveConflict(ctx, rec.Token, choice, s.idleCheck(wsID))
+	if res.Pulled {
+		// Refresh the UI for the merge on disk even if the push then failed.
+		events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: wsID})
+	}
+	if res.Skipped {
+		return s.deferBusy(wsID, prev, hadPrev, repoURL, manualSync)
+	}
+	if err != nil {
 		return s.failStatus(wsID, repoURL, err), err
 	}
-	st := s.setStatus(WorkspaceStatus{
+	return s.setStatus(WorkspaceStatus{
 		WorkspaceID:  wsID,
 		State:        StateSynced,
 		RepoURL:      repoURL,
 		LastSyncedAt: time.Now(),
-	})
-	events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: wsID})
-	return st, nil
+	}), nil
 }
 
 // NotifyOpen triggers a background pull when the learner opens a workspace.
@@ -339,18 +356,44 @@ func (s *Service) prepareWorkspace(ctx context.Context, wsID string) (*workspace
 	return w, rec, nil
 }
 
-func (s *Service) syncWorkspace(ctx context.Context, w *workspace.Workspace, rec tokenRecord, mode settings.SyncMode, policy busyPolicy) (WorkspaceStatus, error) {
+func (s *Service) syncWorkspace(ctx context.Context, w *workspace.Workspace, rec tokenRecord, mode settings.SyncMode, trigger syncTrigger) (WorkspaceStatus, error) {
 	origin := w.OriginURL(ctx)
 	if origin == "" {
 		if mode == settings.SyncAll {
-			return s.linkAndSync(ctx, w, rec, policy)
+			return s.linkAndSync(ctx, w, rec, trigger)
 		}
 		return normalizeStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateLocal}), nil
 	}
-	return s.syncLinked(ctx, w, rec.Token, repoHTMLURL(origin), policy)
+	repo, err := s.verifyOrigin(ctx, w, rec)
+	if err != nil {
+		return s.failStatus(w.ID, repoHTMLURL(origin), err), err
+	}
+	return s.syncLinked(ctx, w, rec.Token, repo.HTMLURL, trigger)
 }
 
-func (s *Service) linkAndSync(ctx context.Context, w *workspace.Workspace, rec tokenRecord, policy busyPolicy) (WorkspaceStatus, error) {
+// verifyOrigin checks, before anything is pushed, that w's origin is a private
+// repository tagged workspaceTopic in the signed-in account. A workspace can
+// carry an origin Tutortop never linked, and a linked repository can be made
+// public later; neither may receive workspace history or hidden tests.
+func (s *Service) verifyOrigin(ctx context.Context, w *workspace.Workspace, rec tokenRecord) (ghRepo, error) {
+	owner, name, err := originRepo(w.OriginURL(ctx), w.OriginPushURLs(ctx))
+	if err != nil {
+		return ghRepo{}, err
+	}
+	if !strings.EqualFold(owner, rec.User) {
+		return ghRepo{}, fmt.Errorf("origin %s/%s isn't in your GitHub account %s; Tutortop only syncs to your own repositories", owner, name, rec.User)
+	}
+	repo, err := s.api.getRepo(ctx, rec.Token, owner, name)
+	if err != nil {
+		return ghRepo{}, fmt.Errorf("checking GitHub repository %s/%s: %w", owner, name, err)
+	}
+	if err := repo.checkEligible("syncs to"); err != nil {
+		return ghRepo{}, err
+	}
+	return repo, nil
+}
+
+func (s *Service) linkAndSync(ctx context.Context, w *workspace.Workspace, rec tokenRecord, trigger syncTrigger) (WorkspaceStatus, error) {
 	s.setStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateSyncing})
 	repo, err := s.api.ensureRepo(ctx, rec.Token, rec.User, w.ID, w.Meta.Title)
 	if err != nil {
@@ -360,31 +403,22 @@ func (s *Service) linkAndSync(ctx context.Context, w *workspace.Workspace, rec t
 	if err := w.SetOrigin(ctx, repo.CloneURL); err != nil {
 		return s.failStatus(w.ID, repo.HTMLURL, err), err
 	}
-	return s.syncLinked(ctx, w, rec.Token, repo.HTMLURL, policy)
+	return s.syncLinked(ctx, w, rec.Token, repo.HTMLURL, trigger)
 }
 
-func (s *Service) syncLinked(ctx context.Context, w *workspace.Workspace, token, repoURL string, policy busyPolicy) (WorkspaceStatus, error) {
+func (s *Service) syncLinked(ctx context.Context, w *workspace.Workspace, token, repoURL string, trigger syncTrigger) (WorkspaceStatus, error) {
 	prev, hadPrev := s.cachedStatus(w.ID)
 	repoURL = cmp.Or(repoURL, prev.RepoURL)
 	s.setStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateSyncing, RepoURL: repoURL})
 
-	var canMutate func() bool
-	if policy == checkBusy {
-		canMutate = func() bool { return !s.isBusy(w.ID) }
-	}
-	res, err := w.SyncRemote(ctx, token, canMutate)
+	res, err := w.SyncRemote(ctx, token, s.idleCheck(w.ID))
 	if res.Pulled {
 		// Always refresh the UI when remote commits landed on disk, even if a
 		// follow-up push failed.
 		events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: w.ID})
 	}
 	if res.Skipped {
-		s.sched.markPendingBusy(w.ID)
-		restored := prev
-		if !hadPrev || prev.State == StateSyncing {
-			restored = WorkspaceStatus{WorkspaceID: w.ID, State: StateSynced, RepoURL: repoURL}
-		}
-		return s.setStatus(restored), nil
+		return s.deferBusy(w.ID, prev, hadPrev, repoURL, trigger)
 	}
 	if errors.Is(err, workspace.ErrConflict) {
 		st := s.setStatus(WorkspaceStatus{
@@ -405,6 +439,29 @@ func (s *Service) syncLinked(ctx context.Context, w *workspace.Workspace, token,
 		RepoURL:      repoURL,
 		LastSyncedAt: time.Now(),
 	}), nil
+}
+
+// deferBusy handles a sync that stopped before merging because a tutor or
+// writer thread started while it fetched. It restores the status shown before
+// the sync and retries once the workspace is idle; a manual sync also reports
+// ErrBusy so the learner knows nothing was merged.
+func (s *Service) deferBusy(wsID string, prev WorkspaceStatus, hadPrev bool, repoURL string, trigger syncTrigger) (WorkspaceStatus, error) {
+	s.sched.markPendingBusy(wsID)
+	restored := prev
+	if !hadPrev || prev.State == StateSyncing {
+		restored = WorkspaceStatus{WorkspaceID: wsID, State: StateSynced, RepoURL: repoURL}
+	}
+	st := s.setStatus(restored)
+	if trigger == manualSync {
+		return st, ErrBusy
+	}
+	return st, nil
+}
+
+// idleCheck reports, right before git rewrites files, whether wsID still has
+// no active tutor or writer thread.
+func (s *Service) idleCheck(wsID string) func() bool {
+	return func() bool { return !s.isBusy(wsID) }
 }
 
 func (s *Service) cachedStatus(wsID string) (WorkspaceStatus, bool) {
@@ -441,6 +498,22 @@ func (s *Service) failStatus(wsID, repoURL string, err error) WorkspaceStatus {
 
 func (s *Service) isBusy(wsID string) bool {
 	return s.busy != nil && s.busy.IsBusy(wsID)
+}
+
+// originRepo returns the GitHub repository a workspace's origin fetches from,
+// requiring every push URL to name the same repository.
+func originRepo(fetchURL string, pushURLs []string) (owner, name string, err error) {
+	owner, name, ok := parseGitHubRemote(fetchURL)
+	if !ok {
+		return "", "", fmt.Errorf("origin %q isn't a GitHub repository; Tutortop only syncs to private repositories in your GitHub account", fetchURL)
+	}
+	for _, u := range pushURLs {
+		pushOwner, pushName, ok := parseGitHubRemote(u)
+		if !ok || !strings.EqualFold(pushOwner, owner) || !strings.EqualFold(pushName, name) {
+			return "", "", fmt.Errorf("origin pushes to %q, not %s/%s", u, owner, name)
+		}
+	}
+	return owner, name, nil
 }
 
 func normalizeStatus(st WorkspaceStatus) WorkspaceStatus {
