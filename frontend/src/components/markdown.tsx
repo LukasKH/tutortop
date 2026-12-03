@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
@@ -17,7 +17,17 @@ import { monaco } from "@/lib/monaco";
  * Markdown as the app shows it. `lang` is the language of the surrounding
  * exercise or lesson: code without a language of its own is coloured as that.
  */
-export function Markdown({ text, className, foldExamples, lang }: { text: string; className?: string; foldExamples?: boolean; lang?: string }) {
+export const Markdown = memo(function Markdown({
+  text,
+  className,
+  foldExamples,
+  lang,
+}: {
+  text: string;
+  className?: string;
+  foldExamples?: boolean;
+  lang?: string;
+}) {
   const components = useMemo(
     () => ({
       a: Link,
@@ -41,16 +51,12 @@ export function Markdown({ text, className, foldExamples, lang }: { text: string
   const source = useMemo(() => escapeDollarAmounts(text), [text]);
   return (
     <div className={className}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath, displayMathParagraphs]}
-        rehypePlugins={foldExamples ? [katex, foldExampleCode] : [katex]}
-        components={components}
-      >
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={foldExamples ? REHYPE_PLUGINS_FOLD : REHYPE_PLUGINS} components={components}>
         {source}
       </ReactMarkdown>
     </div>
   );
-}
+});
 
 // Links open in the system browser; navigating the app's webview away would
 // lose the learner's session.
@@ -149,6 +155,9 @@ const known = new Set(monaco.languages.getLanguages().map((l) => l.id));
 // one the tutor is still writing, show their source in grey: red is for
 // check results.
 const katex: Pluggable = [rehypeKatex, { errorColor: "var(--muted-foreground)" }];
+const REMARK_PLUGINS: Pluggable[] = [remarkGfm, remarkMath, displayMathParagraphs];
+const REHYPE_PLUGINS: Pluggable[] = [katex];
+const REHYPE_PLUGINS_FOLD: Pluggable[] = [katex, foldExampleCode];
 
 // The same parser ReactMarkdown runs, to find which dollars it reads as math.
 const mathParser = unified().use(remarkParse).use(remarkGfm).use(remarkMath);

@@ -14,12 +14,14 @@ export function useTaskWork(wsId: string, taskId: string) {
   const runKey = `${wsId}/${taskId}`;
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [files, setFiles] = useState<Record<string, string>>({});
+  const [revision, setRevision] = useState(0);
   const [run, setRun] = useState<Run | null>(lastRuns.get(runKey) ?? null);
   const [running, setRunning] = useState<"run" | "submit" | null>(null);
   const [dirty, setDirty] = useState(false); // edits not yet saved
   const [error, setError] = useState("");
 
-  // filesRef mirrors files because Monaco's onChange can run with a stale closure.
+  // filesRef holds the live edits for saving and running tests. files state only
+  // changes on load/reset so Monaco stays uncontrolled while typing.
   const filesRef = useRef(files);
   const unsaved = useRef<Record<string, string> | null>(null);
   const saveTimer = useRef<number | undefined>(undefined);
@@ -54,7 +56,7 @@ export function useTaskWork(wsId: string, taskId: string) {
 
   /** The learner changed a file; it saves once they pause. */
   function edit(name: string, value: string) {
-    replaceFiles({ ...filesRef.current, [name]: value });
+    filesRef.current = { ...filesRef.current, [name]: value };
     unsaved.current = filesRef.current;
     setDirty(true);
     window.clearTimeout(saveTimer.current);
@@ -92,6 +94,7 @@ export function useTaskWork(wsId: string, taskId: string) {
     try {
       await TaskService.ResetWork(wsId, taskId);
       replaceFiles(workOf(await TaskService.Task(wsId, taskId)));
+      setRevision((r) => r + 1);
       setDirty(false);
     } catch (e) {
       setError(errorText(e));
@@ -109,17 +112,23 @@ export function useTaskWork(wsId: string, taskId: string) {
     return save();
   });
   useEffect(() => {
+    let stale = false;
     TaskService.Task(wsId, taskId)
-      .then(loaded)
-      .catch((e) => setError(errorText(e)));
+      .then((d) => {
+        if (!stale) loaded(d);
+      })
+      .catch((e) => {
+        if (!stale) setError(errorText(e));
+      });
     const unregister = registerBeforeRestart(() => flush());
     return () => {
+      stale = true;
       unregister();
       void flush();
     };
   }, [wsId, taskId]);
 
-  return { detail, files, dirty, error, run, running, edit, check, reset };
+  return { detail, files, revision, dirty, error, run, running, edit, check, reset };
 }
 
 // The latest check per task, so switching tasks doesn't lose it.

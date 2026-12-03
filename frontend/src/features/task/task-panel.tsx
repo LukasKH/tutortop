@@ -34,7 +34,7 @@ type Props = {
 export function TaskPanel({ taskId, passed, moduleTitle, next }: Props) {
   const { id: wsId } = useLiveWorkspace();
   const work = useTaskWork(wsId, taskId);
-  const { detail, files, dirty, error, run, running } = work;
+  const { detail, files, revision, dirty, error, run, running } = work;
   const [activeFile, setActiveFile] = useState("");
   const [tab, setTab] = useState<"statement" | "tests">("statement");
   const [activeTest, setActiveTest] = useState("");
@@ -48,6 +48,37 @@ export function TaskPanel({ taskId, passed, moduleTitle, next }: Props) {
   const [resultsHeight, setResultsHeight] = useStored("results.height", 220);
   const bodyRef = useRef<HTMLDivElement>(null);
   const workRef = useRef<HTMLElement>(null);
+  const applyingExternal = useRef(false);
+
+  // The editable Monaco instance is uncontrolled so fast typing can never race
+  // React's value sync (which replaces the full model with forceMoveMarkers and
+  // jumps the cursor to EOF). External replacements like Reset push directly to
+  // any open work models here.
+  const syncModels = useEffectEvent(() => {
+    applyingExternal.current = true;
+    try {
+      for (const [name, content] of Object.entries(files)) {
+        const model = monaco.editor.getModel(monaco.Uri.parse(modelPath(taskId, "work", name)));
+        if (model && model.getValue() !== content) model.setValue(content);
+      }
+    } finally {
+      applyingExternal.current = false;
+    }
+  });
+  useEffect(() => {
+    if (revision > 0) syncModels();
+  }, [revision]);
+
+  // @monaco-editor/react only disposes the active model on unmount; dispose any
+  // other file tabs' models for this task so reopening it always loads fresh disk state.
+  useEffect(() => {
+    const prefix = `/${taskId}/work/`;
+    return () => {
+      for (const m of monaco.editor.getModels()) {
+        if (m.uri.path.startsWith(prefix)) m.dispose();
+      }
+    };
+  }, [taskId]);
 
   async function check(submit: boolean) {
     if (await work.check(submit)) setResultsOpen(true);
@@ -137,7 +168,7 @@ export function TaskPanel({ taskId, passed, moduleTitle, next }: Props) {
                   language={lang}
                   value={detail.tests?.[testShown] ?? ""}
                   theme="ink"
-                  options={{ ...editorOptions, readOnly: true, domReadOnly: true, wordWrap: "on" }}
+                  options={TEST_EDITOR_OPTIONS}
                 />
               )}
             </div>
@@ -170,10 +201,12 @@ export function TaskPanel({ taskId, passed, moduleTitle, next }: Props) {
               <Editor
                 path={modelPath(taskId, "work", fileShown)}
                 language={lang}
-                value={files[fileShown] ?? ""}
+                defaultValue={files[fileShown] ?? ""}
                 theme="ink"
                 options={editorOptions}
-                onChange={(v) => work.edit(fileShown, v ?? "")}
+                onChange={(v) => {
+                  if (!applyingExternal.current) work.edit(fileShown, v ?? "");
+                }}
                 onMount={setEditor}
               />
             )}
@@ -207,6 +240,12 @@ export function TaskPanel({ taskId, passed, moduleTitle, next }: Props) {
 }
 
 const EDITOR_HOST = "min-h-0 flex-1 overflow-hidden bg-card";
+const TEST_EDITOR_OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
+  ...editorOptions,
+  readOnly: true,
+  domReadOnly: true,
+  wordWrap: "on",
+};
 
 /** A row of file tabs, with optional trailing content (save state, notes). */
 function FileTabs({
