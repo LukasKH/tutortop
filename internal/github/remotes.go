@@ -122,7 +122,7 @@ func (s *Service) localInventory(ctx context.Context) (ids, repos map[string]boo
 	for _, sum := range list {
 		ids[normalizeID(sum.ID)] = true
 		if w, err := s.store.Open(sum.ID); err == nil {
-			if repo := repoFullName(w.OriginURL(ctx)); repo != "" {
+			if repo := s.api.repoFullName(w.OriginURL(ctx)); repo != "" {
 				repos[strings.ToLower(repo)] = true
 			}
 		}

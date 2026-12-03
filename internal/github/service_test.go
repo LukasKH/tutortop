@@ -121,28 +121,28 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		repos:      map[string]ghRepo{},
 		shared:     map[string]ghRepo{},
 	}
-	// runGit keeps HOME, so a private global config redirects github.com
-	// remotes to local bare repositories without changing production code.
+	// Isolate git's global config so a developer's ~/.gitconfig (e.g. insteadOf
+	// rules) never interferes with tests.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
-	gitConfig := "[url \"" + filepath.ToSlash(fg.remotesDir) + "/\"]\n\tinsteadOf = https://github.com/\n"
-	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(gitConfig), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	fg.srv = httptest.NewServer(http.HandlerFunc(fg.handle))
 	t.Cleanup(fg.srv.Close)
 	return fg
 }
 
-// initBare creates the bare repository behind https://github.com/<owner>/<name>.git
-// and returns that clone URL.
+// initBare creates the bare repository under remotesDir and returns its URL
+// under remoteBase.
 func (f *fakeGitHub) initBare(owner, name string) (string, error) {
 	bareDir := f.bareDir(owner, name)
 	if out, err := exec.Command("git", "init", "--bare", "-q", bareDir).CombinedOutput(); err != nil {
 		return "", errors.New(string(out))
 	}
-	return "https://github.com/" + owner + "/" + name + ".git", nil
+	return filepath.ToSlash(bareDir), nil
+}
+
+func (f *fakeGitHub) remoteBase() string {
+	return filepath.ToSlash(f.remotesDir) + "/"
 }
 
 func (f *fakeGitHub) bareDir(owner, name string) string {
@@ -152,7 +152,12 @@ func (f *fakeGitHub) bareDir(owner, name string) string {
 // refs lists the bare repository's branches and their commits.
 func (f *fakeGitHub) refs(t *testing.T, owner, name string) string {
 	t.Helper()
-	out, err := exec.Command("git", "--git-dir", f.bareDir(owner, name), "for-each-ref").CombinedOutput()
+	return bareRefs(t, f.bareDir(owner, name))
+}
+
+func bareRefs(t *testing.T, bareDir string) string {
+	t.Helper()
+	out, err := exec.Command("git", "--git-dir", bareDir, "for-each-ref").CombinedOutput()
 	if err != nil {
 		t.Fatalf("git for-each-ref: %s (%v)", out, err)
 	}
@@ -310,6 +315,7 @@ func newTestDevice(t *testing.T, fg *fakeGitHub, mode settings.SyncMode) (*Servi
 	svc := NewService(wsStore, setStore, cfgDir, browser, busy)
 	svc.api.webBase = fg.srv.URL
 	svc.api.apiBase = fg.srv.URL
+	svc.api.remoteBase = fg.remoteBase()
 	svc.api.clientIDValue = "test-client-id"
 	// Keep background debounce timers long by default so tests that drive sync
 	// explicitly don't race background timers; scheduler tests shorten them.
@@ -736,6 +742,8 @@ func TestIneligibleOriginNeverReceivesPushes(t *testing.T) {
 		{"another account's repo", originInOtherAccount},
 		{"non-GitHub remote", originOffGitHub},
 		{"push URL elsewhere", pushURLElsewhere},
+		{"insteadOf rewrite elsewhere", urlRewriteElsewhere("insteadOf")},
+		{"pushInsteadOf rewrite elsewhere", urlRewriteElsewhere("pushInsteadOf")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -746,8 +754,8 @@ func TestIneligibleOriginNeverReceivesPushes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			owner, name := tc.setup(t, fg, svc, w)
-			before := fg.refs(t, owner, name)
+			bareDir := tc.setup(t, fg, svc, w)
+			before := bareRefs(t, bareDir)
 
 			if _, err := w.SaveNotes("private notes"); err != nil {
 				t.Fatal(err)
@@ -761,8 +769,8 @@ func TestIneligibleOriginNeverReceivesPushes(t *testing.T) {
 			if err := svc.ServiceShutdown(); err != nil {
 				t.Fatal(err)
 			}
-			if after := fg.refs(t, owner, name); after != before {
-				t.Errorf("%s/%s received a push:\nbefore: %q\nafter:  %q", owner, name, before, after)
+			if after := bareRefs(t, bareDir); after != before {
+				t.Errorf("%s received a push:\nbefore: %q\nafter:  %q", bareDir, before, after)
 			}
 		})
 	}
@@ -777,7 +785,7 @@ func TestLinkWorkspaceDropsStalePushURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner, name := originOffGitHub(t, fg, svc, w)
+	offGitHub := originOffGitHub(t, fg, svc, w)
 	inbox, err := fg.initBare("mallory", "inbox")
 	if err != nil {
 		t.Fatal(err)
@@ -792,10 +800,35 @@ func TestLinkWorkspaceDropsStalePushURL(t *testing.T) {
 	if refs := fg.refs(t, fg.user, repoPrefix+w.ID); refs == "" {
 		t.Error("linked repository received no push")
 	}
-	for _, stale := range [][2]string{{owner, name}, {"mallory", "inbox"}} {
-		if refs := fg.refs(t, stale[0], stale[1]); refs != "" {
-			t.Errorf("old remote %s/%s received a push: %q", stale[0], stale[1], refs)
+	for _, stale := range []string{offGitHub, fg.bareDir("mallory", "inbox")} {
+		if refs := bareRefs(t, stale); refs != "" {
+			t.Errorf("old remote %s received a push: %q", stale, refs)
 		}
+	}
+}
+
+// A git pushInsteadOf rewrite must also block the initial push during LinkWorkspace.
+func TestLinkWorkspaceBlocksURLRewrite(t *testing.T) {
+	fg := newFakeGitHub(t)
+	svc, store, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
+	w, err := store.Create("Learn Go", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hijackDir := filepath.Join(t.TempDir(), fg.user, repoPrefix+w.ID+".git")
+	if out, err := exec.Command("git", "init", "--bare", "-q", hijackDir).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %s (%v)", out, err)
+	}
+	hijackBase := filepath.ToSlash(filepath.Dir(filepath.Dir(hijackDir))) + "/"
+	if out, err := exec.Command("git", "-C", w.Dir, "config", "--local", "url."+hijackBase+".pushInsteadOf", fg.remoteBase()).CombinedOutput(); err != nil {
+		t.Fatalf("git config pushInsteadOf: %s (%v)", out, err)
+	}
+
+	if st, err := svc.LinkWorkspace(context.Background(), w.ID); err == nil || st.State != StateError {
+		t.Fatalf("LinkWorkspace under pushInsteadOf = %+v, %v; want error", st, err)
+	}
+	if refs := bareRefs(t, hijackDir); refs != "" {
+		t.Errorf("hijacked remote received a push: %q", refs)
 	}
 }
 
@@ -968,12 +1001,12 @@ func requireBusyMidFetchDefers(t *testing.T, svc *Service, busy *fakeBusy, w *wo
 }
 
 // originSetup points w's origin somewhere Tutortop must not push to, and
-// returns the owner and name of the bare repository behind it.
-type originSetup func(t *testing.T, fg *fakeGitHub, svc *Service, w *workspace.Workspace) (owner, name string)
+// returns the path of the bare repository that must stay untouched.
+type originSetup func(t *testing.T, fg *fakeGitHub, svc *Service, w *workspace.Workspace) (bareDir string)
 
 // linkThenEdit links w to a new repository, then changes it on GitHub.
 func linkThenEdit(edit func(*ghRepo)) originSetup {
-	return func(t *testing.T, fg *fakeGitHub, svc *Service, w *workspace.Workspace) (string, string) {
+	return func(t *testing.T, fg *fakeGitHub, svc *Service, w *workspace.Workspace) string {
 		t.Helper()
 		if _, err := svc.LinkWorkspace(context.Background(), w.ID); err != nil {
 			t.Fatal(err)
@@ -983,13 +1016,13 @@ func linkThenEdit(edit func(*ghRepo)) originSetup {
 		edit(&repo)
 		fg.repos[repoPrefix+w.ID] = repo
 		fg.mu.Unlock()
-		return fg.user, repoPrefix + w.ID
+		return fg.bareDir(fg.user, repoPrefix+w.ID)
 	}
 }
 
 // originInOtherAccount sets origin to an eligible-looking repository the token
 // can read but another account owns.
-func originInOtherAccount(t *testing.T, fg *fakeGitHub, _ *Service, w *workspace.Workspace) (string, string) {
+func originInOtherAccount(t *testing.T, fg *fakeGitHub, _ *Service, w *workspace.Workspace) string {
 	t.Helper()
 	owner, name := "mallory", repoPrefix+w.ID
 	url, err := fg.initBare(owner, name)
@@ -1008,22 +1041,23 @@ func originInOtherAccount(t *testing.T, fg *fakeGitHub, _ *Service, w *workspace
 	if err := w.SetOrigin(context.Background(), url); err != nil {
 		t.Fatal(err)
 	}
-	return owner, name
+	return fg.bareDir(owner, name)
 }
 
-func originOffGitHub(t *testing.T, fg *fakeGitHub, _ *Service, w *workspace.Workspace) (string, string) {
+func originOffGitHub(t *testing.T, _ *fakeGitHub, _ *Service, w *workspace.Workspace) string {
 	t.Helper()
-	if _, err := fg.initBare("elsewhere", "course"); err != nil {
+	bareDir := filepath.Join(t.TempDir(), "elsewhere", "course.git")
+	if out, err := exec.Command("git", "init", "--bare", "-q", bareDir).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %s (%v)", out, err)
+	}
+	if err := w.SetOrigin(context.Background(), filepath.ToSlash(bareDir)); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.SetOrigin(context.Background(), fg.bareDir("elsewhere", "course")); err != nil {
-		t.Fatal(err)
-	}
-	return "elsewhere", "course"
+	return bareDir
 }
 
 // pushURLElsewhere links w, then sends its pushes to another account.
-func pushURLElsewhere(t *testing.T, fg *fakeGitHub, svc *Service, w *workspace.Workspace) (string, string) {
+func pushURLElsewhere(t *testing.T, fg *fakeGitHub, svc *Service, w *workspace.Workspace) string {
 	t.Helper()
 	linkThenEdit(func(*ghRepo) {})(t, fg, svc, w)
 	url, err := fg.initBare("mallory", "inbox")
@@ -1033,5 +1067,23 @@ func pushURLElsewhere(t *testing.T, fg *fakeGitHub, svc *Service, w *workspace.W
 	if out, err := exec.Command("git", "-C", w.Dir, "config", "remote.origin.pushurl", url).CombinedOutput(); err != nil {
 		t.Fatalf("git config pushurl: %s (%v)", out, err)
 	}
-	return "mallory", "inbox"
+	return fg.bareDir("mallory", "inbox")
+}
+
+// urlRewriteElsewhere links w, then adds a git insteadOf or pushInsteadOf rule
+// redirecting origin to a bare repository outside remoteBase.
+func urlRewriteElsewhere(key string) originSetup {
+	return func(t *testing.T, fg *fakeGitHub, svc *Service, w *workspace.Workspace) string {
+		t.Helper()
+		linkThenEdit(func(*ghRepo) {})(t, fg, svc, w)
+		hijackDir := filepath.Join(t.TempDir(), fg.user, repoPrefix+w.ID+".git")
+		if out, err := exec.Command("git", "init", "--bare", "-q", hijackDir).CombinedOutput(); err != nil {
+			t.Fatalf("git init --bare: %s (%v)", out, err)
+		}
+		hijackBase := filepath.ToSlash(filepath.Dir(filepath.Dir(hijackDir))) + "/"
+		if out, err := exec.Command("git", "-C", w.Dir, "config", "--local", "url."+hijackBase+"."+key, fg.remoteBase()).CombinedOutput(); err != nil {
+			t.Fatalf("git config %s: %s (%v)", key, out, err)
+		}
+		return hijackDir
+	}
 }

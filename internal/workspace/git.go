@@ -102,23 +102,26 @@ func (s *Store) Clone(ctx context.Context, remoteURL, wsID, token string) (*Work
 	return w, nil
 }
 
-// OriginURL returns the workspace's git origin URL as configured (before any
-// insteadOf rewrite), or "" if not linked.
+// OriginURL returns the workspace's resolved git origin fetch URL (after
+// insteadOf rewrites), or "" if not linked.
 func (w *Workspace) OriginURL(ctx context.Context) string {
-	urls := w.gitConfigAll(ctx, "remote.origin.url")
+	urls := w.OriginFetchURLs(ctx)
 	if len(urls) == 0 {
 		return ""
 	}
 	return urls[0]
 }
 
-// OriginPushURLs returns every URL a push to origin goes to, as configured:
-// remote.origin.pushurl when set, otherwise each remote.origin.url.
+// OriginFetchURLs returns every resolved URL a fetch from origin reads from,
+// including insteadOf rewrites.
+func (w *Workspace) OriginFetchURLs(ctx context.Context) []string {
+	return w.gitRemoteURLs(ctx, "remote", "get-url", "--all", "origin")
+}
+
+// OriginPushURLs returns every resolved URL a push to origin sends to,
+// including pushurl, insteadOf, and pushInsteadOf rewrites.
 func (w *Workspace) OriginPushURLs(ctx context.Context) []string {
-	if urls := w.gitConfigAll(ctx, "remote.origin.pushurl"); len(urls) > 0 {
-		return urls
-	}
-	return w.gitConfigAll(ctx, "remote.origin.url")
+	return w.gitRemoteURLs(ctx, "remote", "get-url", "--push", "--all", "origin")
 }
 
 // SetOrigin initializes git if needed, ensures sync files, and sets origin to
@@ -135,7 +138,7 @@ func (w *Workspace) SetOrigin(ctx context.Context, remoteURL string) error {
 	if err := w.ensureSyncFilesLocked(); err != nil {
 		return err
 	}
-	if w.OriginURL(ctx) == "" {
+	if len(w.gitConfigAll(ctx, "remote.origin.url")) == 0 {
 		_, err := runGit(ctx, w.Dir, "", "remote", "add", "origin", remoteURL)
 		return err
 	}
@@ -152,7 +155,7 @@ func (w *Workspace) SetOrigin(ctx context.Context, remoteURL string) error {
 func (w *Workspace) RemoveOrigin(ctx context.Context) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.OriginURL(ctx) == "" {
+	if len(w.gitConfigAll(ctx, "remote.origin.url")) == 0 {
 		return nil
 	}
 	_, err := runGit(ctx, w.Dir, "", "remote", "remove", "origin")
@@ -339,14 +342,14 @@ func (w *Workspace) git(args ...string) {
 	_, _ = runGit(context.Background(), w.Dir, "", args...) // git is a convenience; the app works without it
 }
 
-// gitConfigAll reads every value of key from the workspace's own repository.
-// Without a .git folder it returns nil rather than letting git find a parent
-// repository.
-func (w *Workspace) gitConfigAll(ctx context.Context, key string) []string {
+// gitRemoteURLs runs a git command returning one URL per line in the
+// workspace's own repository. Without a .git folder it returns nil rather than
+// letting git find a parent repository.
+func (w *Workspace) gitRemoteURLs(ctx context.Context, args ...string) []string {
 	if _, err := os.Stat(filepath.Join(w.Dir, ".git")); err != nil {
 		return nil
 	}
-	out, err := runGit(ctx, w.Dir, "", "config", "--local", "--get-all", key)
+	out, err := runGit(ctx, w.Dir, "", args...)
 	if err != nil {
 		return nil
 	}
@@ -357,6 +360,11 @@ func (w *Workspace) gitConfigAll(ctx context.Context, key string) []string {
 		}
 	}
 	return values
+}
+
+// gitConfigAll reads every value of key from the workspace's own repository.
+func (w *Workspace) gitConfigAll(ctx context.Context, key string) []string {
+	return w.gitRemoteURLs(ctx, "config", "--local", "--get-all", key)
 }
 
 func checkGitState(dir string) error {

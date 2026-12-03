@@ -104,15 +104,17 @@ type apiClient struct {
 	http          *http.Client
 	webBase       string
 	apiBase       string
+	remoteBase    string // required prefix for eligible git remotes; "https://github.com/" in production
 	clientIDValue string // overrides env/default in tests
 	onAuthExpired func() // called once on any HTTP 401 response
 }
 
 func newAPIClient() *apiClient {
 	return &apiClient{
-		http:    &http.Client{Timeout: 20 * time.Second},
-		webBase: defaultWebBase,
-		apiBase: defaultAPIBase,
+		http:       &http.Client{Timeout: 20 * time.Second},
+		webBase:    defaultWebBase,
+		apiBase:    defaultAPIBase,
+		remoteBase: defaultWebBase + "/",
 	}
 }
 
@@ -284,6 +286,64 @@ func (c *apiClient) listWorkspaceRepos(ctx context.Context, token string) ([]Rem
 	return out, nil
 }
 
+// originRepo verifies that every resolved fetch and push URL for origin names
+// the exact same GitHub repository under c.remoteBase.
+func (c *apiClient) originRepo(fetchURLs, pushURLs []string) (owner, name string, err error) {
+	if len(fetchURLs) == 0 || len(pushURLs) == 0 {
+		return "", "", errors.New("origin has no configured remote URL")
+	}
+	owner, name, ok := c.parseRemote(fetchURLs[0])
+	if !ok {
+		return "", "", fmt.Errorf("origin %q isn't a GitHub repository; Tutortop only syncs to private repositories in your GitHub account", fetchURLs[0])
+	}
+	for _, u := range fetchURLs[1:] {
+		if !c.matchesRepo(u, owner, name) {
+			return "", "", fmt.Errorf("origin fetches from %q, not %s/%s", u, owner, name)
+		}
+	}
+	for _, u := range pushURLs {
+		if !c.matchesRepo(u, owner, name) {
+			return "", "", fmt.Errorf("origin pushes to %q, not %s/%s", u, owner, name)
+		}
+	}
+	return owner, name, nil
+}
+
+func (c *apiClient) matchesRepo(remoteURL, owner, name string) bool {
+	uOwner, uName, ok := c.parseRemote(remoteURL)
+	return ok && strings.EqualFold(uOwner, owner) && strings.EqualFold(uName, name)
+}
+
+// parseRemote splits a remote URL under c.remoteBase into owner and repo name.
+// Any other host, scheme, credentials or path shape is rejected.
+func (c *apiClient) parseRemote(remoteURL string) (owner, name string, ok bool) {
+	m := githubRepoPath.FindStringSubmatch(c.repoFullName(remoteURL))
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}
+
+// repoFullName extracts "owner/name" from a remote URL under c.remoteBase, or
+// "" for other URLs.
+func (c *apiClient) repoFullName(remoteURL string) string {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(remoteURL), c.remoteBase)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSuffix(rest, ".git")
+}
+
+// repoHTMLURL turns a remote URL under c.remoteBase into a GitHub browser URL,
+// or "" for non-GitHub remotes.
+func (c *apiClient) repoHTMLURL(remoteURL string) string {
+	full := c.repoFullName(remoteURL)
+	if full == "" {
+		return ""
+	}
+	return defaultWebBase + "/" + full
+}
+
 func (c *apiClient) newAPIRequest(ctx context.Context, method, path, token string, body any) (*http.Request, error) {
 	var reader io.Reader
 	if body != nil {
@@ -357,32 +417,11 @@ func parseRepoFullName(fullName string) (owner, name, wsID string, err error) {
 // githubRepoPath matches the owner/name part of a GitHub repository URL.
 var githubRepoPath = regexp.MustCompile(`^([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)$`)
 
-// parseGitHubRemote splits an https://github.com/<owner>/<name>[.git] remote
-// URL. Any other host, scheme, credentials or path shape is rejected.
-func parseGitHubRemote(remoteURL string) (owner, name string, ok bool) {
-	m := githubRepoPath.FindStringSubmatch(repoFullName(remoteURL))
-	if m == nil {
-		return "", "", false
-	}
-	return m[1], m[2], true
-}
-
-// repoFullName extracts "owner/name" from a GitHub HTTPS remote URL, or "" for
-// other URLs (such as local test bare repos).
-func repoFullName(remoteURL string) string {
-	rest, ok := strings.CutPrefix(strings.TrimSpace(remoteURL), defaultWebBase+"/")
+// repoHTMLFullName extracts "owner/name" from a GitHub browser URL.
+func repoHTMLFullName(htmlURL string) string {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(htmlURL), defaultWebBase+"/")
 	if !ok {
 		return ""
 	}
 	return strings.TrimSuffix(rest, ".git")
-}
-
-// repoHTMLURL turns a GitHub HTTPS clone URL into a browser URL, or "" for
-// non-GitHub remotes.
-func repoHTMLURL(remoteURL string) string {
-	full := repoFullName(remoteURL)
-	if full == "" {
-		return ""
-	}
-	return defaultWebBase + "/" + full
 }

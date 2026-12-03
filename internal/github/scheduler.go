@@ -200,7 +200,7 @@ func (s *Service) onWorkspaceDeleted(wsID string) {
 	delete(s.statuses, wsID)
 	s.mu.Unlock()
 
-	if repo := cmp.Or(repoFullName(origin), repoFullName(prev.RepoURL)); repo != "" {
+	if repo := cmp.Or(s.api.repoFullName(origin), repoHTMLFullName(prev.RepoURL)); repo != "" {
 		_ = s.deleted.add(repo) // best effort; prevents immediate SyncAll resurrection
 	}
 	events.Emit(events.SyncChanged, events.Sync{Workspace: wsID, Deleted: true})

@@ -188,7 +188,7 @@ func (s *Service) WorkspaceStatus(wsID string) WorkspaceStatus {
 	return normalizeStatus(WorkspaceStatus{
 		WorkspaceID: wsID,
 		State:       StateSynced,
-		RepoURL:     repoHTMLURL(origin),
+		RepoURL:     s.api.repoHTMLURL(origin),
 	})
 }
 
@@ -302,7 +302,7 @@ func (s *Service) ResolveConflict(ctx context.Context, wsID string, choice works
 	}
 	repo, err := s.verifyOrigin(ctx, w, rec)
 	if err != nil {
-		return s.failStatus(wsID, repoHTMLURL(w.OriginURL(ctx)), err), err
+		return s.failStatus(wsID, s.api.repoHTMLURL(w.OriginURL(ctx)), err), err
 	}
 	repoURL := repo.HTMLURL
 	prev, hadPrev := s.cachedStatus(wsID)
@@ -366,7 +366,7 @@ func (s *Service) syncWorkspace(ctx context.Context, w *workspace.Workspace, rec
 	}
 	repo, err := s.verifyOrigin(ctx, w, rec)
 	if err != nil {
-		return s.failStatus(w.ID, repoHTMLURL(origin), err), err
+		return s.failStatus(w.ID, s.api.repoHTMLURL(origin), err), err
 	}
 	return s.syncLinked(ctx, w, rec.Token, repo.HTMLURL, trigger)
 }
@@ -376,7 +376,7 @@ func (s *Service) syncWorkspace(ctx context.Context, w *workspace.Workspace, rec
 // carry an origin Tutortop never linked, and a linked repository can be made
 // public later; neither may receive workspace history or hidden tests.
 func (s *Service) verifyOrigin(ctx context.Context, w *workspace.Workspace, rec tokenRecord) (ghRepo, error) {
-	owner, name, err := originRepo(w.OriginURL(ctx), w.OriginPushURLs(ctx))
+	owner, name, err := s.api.originRepo(w.OriginFetchURLs(ctx), w.OriginPushURLs(ctx))
 	if err != nil {
 		return ghRepo{}, err
 	}
@@ -401,6 +401,16 @@ func (s *Service) linkAndSync(ctx context.Context, w *workspace.Workspace, rec t
 	}
 	_ = s.deleted.remove(repo.FullName) // explicit link clears any earlier local deletion record
 	if err := w.SetOrigin(ctx, repo.CloneURL); err != nil {
+		return s.failStatus(w.ID, repo.HTMLURL, err), err
+	}
+	// Verify git's resolved URLs (including insteadOf/pushInsteadOf rewrites)
+	// still point at the repository we just linked before pushing anything.
+	owner, name, err := s.api.originRepo(w.OriginFetchURLs(ctx), w.OriginPushURLs(ctx))
+	if err != nil {
+		return s.failStatus(w.ID, repo.HTMLURL, err), err
+	}
+	if !strings.EqualFold(owner+"/"+name, repo.FullName) {
+		err := fmt.Errorf("git URL rewrite redirects origin to %s/%s instead of %s", owner, name, repo.FullName)
 		return s.failStatus(w.ID, repo.HTMLURL, err), err
 	}
 	return s.syncLinked(ctx, w, rec.Token, repo.HTMLURL, trigger)
@@ -498,22 +508,6 @@ func (s *Service) failStatus(wsID, repoURL string, err error) WorkspaceStatus {
 
 func (s *Service) isBusy(wsID string) bool {
 	return s.busy != nil && s.busy.IsBusy(wsID)
-}
-
-// originRepo returns the GitHub repository a workspace's origin fetches from,
-// requiring every push URL to name the same repository.
-func originRepo(fetchURL string, pushURLs []string) (owner, name string, err error) {
-	owner, name, ok := parseGitHubRemote(fetchURL)
-	if !ok {
-		return "", "", fmt.Errorf("origin %q isn't a GitHub repository; Tutortop only syncs to private repositories in your GitHub account", fetchURL)
-	}
-	for _, u := range pushURLs {
-		pushOwner, pushName, ok := parseGitHubRemote(u)
-		if !ok || !strings.EqualFold(pushOwner, owner) || !strings.EqualFold(pushName, name) {
-			return "", "", fmt.Errorf("origin pushes to %q, not %s/%s", u, owner, name)
-		}
-	}
-	return owner, name, nil
 }
 
 func normalizeStatus(st WorkspaceStatus) WorkspaceStatus {
