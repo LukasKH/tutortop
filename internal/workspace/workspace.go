@@ -19,6 +19,7 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -530,21 +531,24 @@ func (w *Workspace) updateMeta(change func(m *Meta) bool) error {
 
 // commit is Commit for callers that already hold w.mu.
 func (w *Workspace) commit(msg string) {
-	w.commitSilent(msg)
+	_ = w.commitSilent(context.Background(), msg) // git is a convenience; the app works without it
 	w.notify(ChangeCommitted)
 }
 
 // commitSilent commits without notifying Store.OnChange (used by remote sync
 // so committing before a push does not schedule another sync). Caller holds w.mu.
-func (w *Workspace) commitSilent(msg string) {
+func (w *Workspace) commitSilent(ctx context.Context, msg string) error {
 	if err := w.ensureLocalGitignore(); err != nil {
-		return
+		return err
 	}
 	if err := w.ensurePrivateGitignore(); err != nil {
-		return // don't risk staging last_run.json without its ignore rule
+		return err // don't risk staging last_run.json without its ignore rule
 	}
-	w.git("add", "-A")
-	w.git("-c", "user.name=Tutortop", "-c", "user.email=tutortop@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg)
+	if _, err := runGit(ctx, w.Dir, "", "add", "-A"); err != nil {
+		return err
+	}
+	_, err := runGit(ctx, w.Dir, "", "commit", "-q", "-m", msg)
+	return err
 }
 
 func (w *Workspace) notify(kind ChangeKind) {

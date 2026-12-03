@@ -16,9 +16,18 @@ import (
 
 	"github.com/LukasKH/tutortop/internal/decode"
 	"github.com/LukasKH/tutortop/internal/workspace"
+	"golang.org/x/oauth2"
 )
 
+// defaultClientID is Tutortop's GitHub OAuth App client ID (public, no secret
+// needed for Device Flow). Override at build time with -ldflags or at runtime
+// with TUTORTOP_GITHUB_CLIENT_ID.
+var defaultClientID = ""
+
 const (
+	defaultWebBase = "https://github.com"
+	defaultAPIBase = "https://api.github.com"
+	oauthScope     = "repo"
 	workspaceTopic = "tutortop-workspace"
 	repoPrefix     = "tutortop-"
 )
@@ -54,6 +63,31 @@ type ghRepo struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+func (r ghRepo) workspaceID() string {
+	wsID := strings.TrimPrefix(r.Name, repoPrefix)
+	if !workspace.ValidName(wsID) {
+		return ""
+	}
+	return wsID
+}
+
+func (r ghRepo) isEligibleWorkspace() bool {
+	return r.Private && slices.Contains(r.Topics, workspaceTopic) && r.workspaceID() != ""
+}
+
+func (r ghRepo) checkEligible(action string) error {
+	if !r.Private {
+		return fmt.Errorf("GitHub repository %s is public; Tutortop only %s private workspace repositories", r.FullName, action)
+	}
+	if !slices.Contains(r.Topics, workspaceTopic) {
+		return fmt.Errorf("GitHub repository %s does not carry the %s topic", r.FullName, workspaceTopic)
+	}
+	if r.workspaceID() == "" {
+		return fmt.Errorf("invalid workspace repository %q", r.FullName)
+	}
+	return nil
+}
+
 func (r ghRepo) toRemote(wsID string) RemoteWorkspace {
 	return RemoteWorkspace{
 		Repo:        r.FullName,
@@ -70,6 +104,7 @@ type apiClient struct {
 	webBase       string
 	apiBase       string
 	clientIDValue string // overrides env/default in tests
+	onAuthExpired func() // called once on any HTTP 401 response
 }
 
 func newAPIClient() *apiClient {
@@ -82,6 +117,66 @@ func newAPIClient() *apiClient {
 
 func (c *apiClient) clientID() string {
 	return cmp.Or(c.clientIDValue, strings.TrimSpace(os.Getenv("TUTORTOP_GITHUB_CLIENT_ID")), defaultClientID)
+}
+
+func (c *apiClient) oauthConfig() (*oauth2.Config, error) {
+	cid := c.clientID()
+	if cid == "" {
+		return nil, ErrNoClientID
+	}
+	return &oauth2.Config{
+		ClientID: cid,
+		Scopes:   []string{oauthScope},
+		Endpoint: oauth2.Endpoint{
+			DeviceAuthURL: c.webBase + "/login/device/code",
+			TokenURL:      c.webBase + "/login/oauth/access_token",
+		},
+	}, nil
+}
+
+func (c *apiClient) startDeviceFlow(ctx context.Context) (*oauth2.DeviceAuthResponse, error) {
+	cfg, err := c.oauthConfig()
+	if err != nil {
+		return nil, err
+	}
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.http)
+	da, err := cfg.DeviceAuth(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("starting GitHub sign-in: %w", err)
+	}
+	da.VerificationURI = cmp.Or(da.VerificationURI, "https://github.com/login/device")
+	// Add a 1s margin on GitHub's standard >=5s poll interval to absorb VM/WSL
+	// monotonic clock drift and avoid spurious slow_down responses.
+	if da.Interval >= 5 {
+		da.Interval++
+	}
+	return da, nil
+}
+
+func (c *apiClient) pollDeviceFlow(ctx context.Context, da *oauth2.DeviceAuthResponse) (tokenRecord, error) {
+	cfg, err := c.oauthConfig()
+	if err != nil {
+		return tokenRecord{}, err
+	}
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.http)
+	tok, err := cfg.DeviceAccessToken(ctx, da)
+	if err != nil {
+		if retErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
+			switch retErr.ErrorCode {
+			case "expired_token":
+				return tokenRecord{}, errors.New("GitHub sign-in code expired; try again")
+			case "access_denied":
+				return tokenRecord{}, errors.New("GitHub sign-in was cancelled")
+			default:
+				return tokenRecord{}, fmt.Errorf("GitHub sign-in failed: %s", cmp.Or(retErr.ErrorDescription, retErr.ErrorCode))
+			}
+		}
+		return tokenRecord{}, fmt.Errorf("checking GitHub sign-in: %w", err)
+	}
+	if tok.AccessToken == "" {
+		return tokenRecord{}, errors.New("GitHub did not return an access token")
+	}
+	return tokenRecord{Token: tok.AccessToken}, nil
 }
 
 func (c *apiClient) currentUser(ctx context.Context, token string) (string, error) {
@@ -134,11 +229,8 @@ func (c *apiClient) adoptExistingRepo(ctx context.Context, token, owner, repoNam
 		// Keep the original 422 error when getRepo fails (e.g. 404 on invalid description).
 		return ghRepo{}, createErr
 	}
-	if !existing.Private {
-		return ghRepo{}, fmt.Errorf("GitHub repository %s already exists and is public; Tutortop only syncs to private repositories", existing.FullName)
-	}
-	if !slices.Contains(existing.Topics, workspaceTopic) {
-		return ghRepo{}, fmt.Errorf("GitHub repository %s already exists without the %s topic; rename or tag it before syncing", existing.FullName, workspaceTopic)
+	if err := existing.checkEligible("syncs to"); err != nil {
+		return ghRepo{}, err
 	}
 	return existing, nil
 }
@@ -179,14 +271,10 @@ func (c *apiClient) listWorkspaceRepos(ctx context.Context, token string) ([]Rem
 			return nil, err
 		}
 		for _, r := range batch {
-			if !r.Private || !slices.Contains(r.Topics, workspaceTopic) {
+			if !r.isEligibleWorkspace() {
 				continue
 			}
-			wsID := strings.TrimPrefix(r.Name, repoPrefix)
-			if !workspace.ValidName(wsID) {
-				continue
-			}
-			out = append(out, r.toRemote(wsID))
+			out = append(out, r.toRemote(r.workspaceID()))
 		}
 		if len(batch) < 100 {
 			break
@@ -232,6 +320,9 @@ func doJSON[T any](c *apiClient, req *http.Request) (T, error) {
 		return zero, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
+		if c.onAuthExpired != nil {
+			c.onAuthExpired()
+		}
 		return zero, ErrAuthExpired
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -248,4 +339,36 @@ func doJSON[T any](c *apiClient, req *http.Request) (T, error) {
 		return zero, nil
 	}
 	return decode.JSON[T](body)
+}
+
+func parseRepoFullName(fullName string) (owner, name, wsID string, err error) {
+	owner, name, ok := strings.Cut(fullName, "/")
+	if !ok || owner == "" || name == "" {
+		return "", "", "", fmt.Errorf("invalid repository name %q", fullName)
+	}
+	wsID = strings.TrimPrefix(name, repoPrefix)
+	if !workspace.ValidName(wsID) {
+		return "", "", "", fmt.Errorf("invalid workspace repository %q", fullName)
+	}
+	return owner, name, wsID, nil
+}
+
+// repoFullName extracts "owner/name" from a GitHub HTTPS remote URL, or "" for
+// other URLs (such as local test bare repos).
+func repoFullName(remoteURL string) string {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(remoteURL), defaultWebBase+"/")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSuffix(rest, ".git")
+}
+
+// repoHTMLURL turns a GitHub HTTPS clone URL into a browser URL, or "" for
+// non-GitHub remotes.
+func repoHTMLURL(remoteURL string) string {
+	full := repoFullName(remoteURL)
+	if full == "" {
+		return ""
+	}
+	return defaultWebBase + "/" + full
 }

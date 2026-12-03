@@ -1,6 +1,7 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log"
@@ -23,24 +24,24 @@ const (
 // package function (not a method on Service) so Wails does not bind it as a
 // frontend RPC.
 func Start(s *Service) {
-	s.goRun(func() {
-		ctx, cancel := context.WithTimeout(s.runCtx, 2*time.Minute)
+	s.sched.goRun(func() {
+		ctx, cancel := context.WithTimeout(s.sched.runCtx, 2*time.Minute)
 		defer cancel()
-		s.validateToken(ctx)
+		s.auth.validate(ctx)
 		if err := s.SyncAll(ctx); err != nil && !errors.Is(err, ErrNotSignedIn) {
 			log.Printf("startup github sync: %v", err)
 		}
 	})
-	s.goRun(s.idleLoop)
+	s.sched.goRun(s.idleLoop)
 }
 
 // HandleWorkspaceChange reacts to workspace.Store.OnChange notifications.
 func HandleWorkspaceChange(s *Service, wsID string, kind workspace.ChangeKind) {
 	switch kind {
 	case workspace.ChangeCommitted:
-		s.scheduleSync(wsID, s.milestoneDelay)
+		s.scheduleSync(wsID, s.sched.milestoneDelay)
 	case workspace.ChangeEdited:
-		s.scheduleSync(wsID, s.inactivityDelay)
+		s.scheduleSync(wsID, s.sched.inactivityDelay)
 	case workspace.ChangeDeleted:
 		s.onWorkspaceDeleted(wsID)
 	}
@@ -49,14 +50,10 @@ func HandleWorkspaceChange(s *Service, wsID string, kind workspace.ChangeKind) {
 // NotifyIdle re-triggers any workspace sync that was deferred while a tutor or
 // writer thread was busy.
 func NotifyIdle(s *Service, wsID string) {
-	s.mu.Lock()
-	pending := s.pendingBusy[wsID]
-	delete(s.pendingBusy, wsID)
-	s.mu.Unlock()
-	if !pending {
+	if !s.sched.takePendingBusy(wsID) {
 		return
 	}
-	s.scheduleSync(wsID, s.milestoneDelay)
+	s.scheduleSync(wsID, s.sched.milestoneDelay)
 }
 
 // NotifySettingsChanged informs the frontend when SyncMode changes in Settings
@@ -66,8 +63,8 @@ func NotifySettingsChanged(s *Service) {
 	if s.settings.Load().SyncMode != settings.SyncAll {
 		return
 	}
-	s.goRun(func() {
-		ctx, cancel := context.WithTimeout(s.runCtx, 2*time.Minute)
+	s.sched.goRun(func() {
+		ctx, cancel := context.WithTimeout(s.sched.runCtx, 2*time.Minute)
 		defer cancel()
 		if err := s.SyncAll(ctx); err != nil && !errors.Is(err, ErrNotSignedIn) {
 			log.Printf("github sync after mode switch: %v", err)
@@ -79,30 +76,23 @@ func NotifySettingsChanged(s *Service) {
 // background sync goroutines to exit cleanly, then performs a strictly bounded
 // push-only flush of linked workspaces without cloning new repos.
 func (s *Service) ServiceShutdown() error {
-	s.stopAllTimers()
-	s.stopOnce.Do(s.stopRun)
+	s.auth.cancelSignIn()
+	s.sched.stop()
 
-	ctx, cancel := context.WithTimeout(context.Background(), s.shutdownTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), s.sched.shutdownTimeout)
 	defer cancel()
 
 	// Wait for background goroutines up to shutdownTimeout so quit never hangs
 	// Wails' main thread.
-	bgDone := make(chan struct{})
-	go func() {
-		s.wg.Wait()
-		close(bgDone)
-	}()
-	select {
-	case <-bgDone:
-	case <-ctx.Done():
+	if !s.sched.wait(ctx) {
 		return nil
 	}
 
 	if s.settings.Load().SyncMode == settings.SyncOff || !workspace.GitAvailable() {
 		return nil
 	}
-	rec, _, err := s.tokens.load()
-	if err != nil || rec.Token == "" {
+	rec, ok := s.auth.token()
+	if !ok {
 		return nil
 	}
 	flushDone := make(chan struct{})
@@ -117,31 +107,15 @@ func (s *Service) ServiceShutdown() error {
 	return nil
 }
 
-// goRun starts fn tracked by s.wg only if the service has not stopped. Holding
-// s.mu across the stopped check and wg.Add(1) prevents racing wg.Wait().
-func (s *Service) goRun(fn func()) {
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return
-	}
-	s.wg.Add(1)
-	s.mu.Unlock()
-	go func() {
-		defer s.wg.Done()
-		fn()
-	}()
-}
-
 func (s *Service) idleLoop() {
-	ticker := time.NewTicker(s.idlePullEvery)
+	ticker := time.NewTicker(s.sched.idlePullEvery)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-s.runCtx.Done():
+		case <-s.sched.runCtx.Done():
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(s.runCtx, 2*time.Minute)
+			ctx, cancel := context.WithTimeout(s.sched.runCtx, 2*time.Minute)
 			_ = s.SyncAll(ctx) // individual workspace errors are surfaced via status events
 			cancel()
 		}
@@ -152,48 +126,9 @@ func (s *Service) scheduleSync(wsID string, delay time.Duration) {
 	if s.settings.Load().SyncMode == settings.SyncOff {
 		return
 	}
-	due := time.Now().Add(delay)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopped {
-		return
-	}
-	// Never let a longer inactivity timer (5m) push back an already-pending
-	// shorter milestone timer (5s).
-	if prevDue, ok := s.timerDue[wsID]; ok && prevDue.Before(due) {
-		return
-	}
-	if prev := s.timers[wsID]; prev != nil {
-		prev.Stop()
-	}
-	s.timerDue[wsID] = due
-	s.timers[wsID] = time.AfterFunc(delay, func() {
-		s.mu.Lock()
-		delete(s.timerDue, wsID)
-		delete(s.timers, wsID)
-		s.mu.Unlock()
-		s.goRun(func() {
-			ctx, cancel := context.WithTimeout(s.runCtx, 45*time.Second)
-			defer cancel()
-			s.syncIfIdle(ctx, wsID)
-		})
+	s.sched.schedule(wsID, delay, func(ctx context.Context) {
+		s.syncIfIdle(ctx, wsID)
 	})
-}
-
-func (s *Service) stopAllTimers() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.stopped = true
-	for id, t := range s.timers {
-		t.Stop()
-		delete(s.timers, id)
-	}
-	clear(s.timerDue)
-	clear(s.pendingBusy)
-	if s.cancelSignIn != nil {
-		s.cancelSignIn()
-		s.cancelSignIn = nil
-	}
 }
 
 func (s *Service) syncIfIdle(ctx context.Context, wsID string) {
@@ -202,11 +137,11 @@ func (s *Service) syncIfIdle(ctx context.Context, wsID string) {
 		return
 	}
 	if s.isBusy(wsID) {
-		s.markPendingBusy(wsID)
+		s.sched.markPendingBusy(wsID)
 		return
 	}
-	rec, _, err := s.tokens.load()
-	if err != nil || rec.Token == "" {
+	rec, err := s.auth.require(ctx)
+	if err != nil {
 		return
 	}
 	w, err := s.store.Open(wsID)
@@ -247,33 +182,165 @@ func (s *Service) onWorkspaceDeleted(wsID string) {
 		origin = w.OriginURL(ctx)
 		cancel()
 	}
+	s.sched.cancel(wsID)
 	s.mu.Lock()
 	prev := s.statuses[wsID]
-	if t := s.timers[wsID]; t != nil {
-		t.Stop()
-		delete(s.timers, wsID)
-	}
-	delete(s.timerDue, wsID)
-	delete(s.pendingBusy, wsID)
 	delete(s.statuses, wsID)
 	s.mu.Unlock()
 
-	if repo := repoFullName(origin); repo != "" {
+	if repo := cmp.Or(repoFullName(origin), repoFullName(prev.RepoURL)); repo != "" {
 		_ = s.deleted.add(repo) // best effort; prevents immediate SyncAll resurrection
-	} else if repo := repoFullName(prev.RepoURL); repo != "" {
-		_ = s.deleted.add(repo) // best effort; covers remotes whose origin isn't https://github.com/
 	}
 	events.Emit(events.SyncChanged, events.Sync{Workspace: wsID, Deleted: true})
 }
 
-func (s *Service) markPendingBusy(wsID string) {
-	s.mu.Lock()
-	if !s.stopped {
-		s.pendingBusy[wsID] = true
-	}
-	s.mu.Unlock()
+// scheduler owns debounce timers, busy-retry flags, and the lifecycle of
+// background sync goroutines under its own lock.
+type scheduler struct {
+	// Scheduler durations; overridable in tests.
+	milestoneDelay  time.Duration
+	inactivityDelay time.Duration
+	idlePullEvery   time.Duration
+	shutdownTimeout time.Duration
+
+	mu          sync.Mutex
+	timers      map[string]*time.Timer
+	timerDue    map[string]time.Time
+	pendingBusy map[string]bool
+	stopped     bool
+
+	stopOnce sync.Once
+	runCtx   context.Context
+	stopRun  context.CancelFunc
+	wg       sync.WaitGroup
 }
 
-func (s *Service) isBusy(wsID string) bool {
-	return s.busy != nil && s.busy.IsBusy(wsID)
+func newScheduler() *scheduler {
+	runCtx, stopRun := context.WithCancel(context.Background())
+	return &scheduler{
+		milestoneDelay:  defaultMilestoneDelay,
+		inactivityDelay: defaultInactivityDelay,
+		idlePullEvery:   defaultIdlePullEvery,
+		shutdownTimeout: defaultShutdownTimeout,
+		timers:          map[string]*time.Timer{},
+		timerDue:        map[string]time.Time{},
+		pendingBusy:     map[string]bool{},
+		runCtx:          runCtx,
+		stopRun:         stopRun,
+	}
+}
+
+// goRun starts fn tracked by wg only if the scheduler has not stopped. Holding
+// mu across the stopped check and wg.Add(1) prevents racing wg.Wait().
+func (sc *scheduler) goRun(fn func()) {
+	sc.mu.Lock()
+	if sc.stopped {
+		sc.mu.Unlock()
+		return
+	}
+	sc.wg.Add(1)
+	sc.mu.Unlock()
+	go func() {
+		defer sc.wg.Done()
+		fn()
+	}()
+}
+
+func (sc *scheduler) schedule(wsID string, delay time.Duration, run func(ctx context.Context)) {
+	due := time.Now().Add(delay)
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if sc.stopped {
+		return
+	}
+	// Never let a longer inactivity timer (5m) push back an already-pending
+	// shorter milestone timer (5s).
+	if prevDue, ok := sc.timerDue[wsID]; ok && prevDue.Before(due) {
+		return
+	}
+	if prev := sc.timers[wsID]; prev != nil {
+		prev.Stop()
+	}
+	sc.timerDue[wsID] = due
+	sc.timers[wsID] = time.AfterFunc(delay, func() {
+		sc.mu.Lock()
+		delete(sc.timerDue, wsID)
+		delete(sc.timers, wsID)
+		sc.mu.Unlock()
+		sc.goRun(func() {
+			ctx, cancel := context.WithTimeout(sc.runCtx, 45*time.Second)
+			defer cancel()
+			run(ctx)
+		})
+	})
+}
+
+func (sc *scheduler) cancel(wsID string) {
+	sc.mu.Lock()
+	if t := sc.timers[wsID]; t != nil {
+		t.Stop()
+		delete(sc.timers, wsID)
+	}
+	delete(sc.timerDue, wsID)
+	delete(sc.pendingBusy, wsID)
+	sc.mu.Unlock()
+}
+
+func (sc *scheduler) reset() {
+	sc.mu.Lock()
+	sc.resetLocked()
+	sc.mu.Unlock()
+}
+
+func (sc *scheduler) stop() {
+	sc.mu.Lock()
+	sc.stopped = true
+	sc.resetLocked()
+	sc.mu.Unlock()
+	sc.stopOnce.Do(sc.stopRun)
+}
+
+func (sc *scheduler) wait(ctx context.Context) bool {
+	done := make(chan struct{})
+	go func() {
+		sc.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (sc *scheduler) markPendingBusy(wsID string) {
+	sc.mu.Lock()
+	if !sc.stopped {
+		sc.pendingBusy[wsID] = true
+	}
+	sc.mu.Unlock()
+}
+
+func (sc *scheduler) takePendingBusy(wsID string) bool {
+	sc.mu.Lock()
+	pending := sc.pendingBusy[wsID]
+	delete(sc.pendingBusy, wsID)
+	sc.mu.Unlock()
+	return pending
+}
+
+func (sc *scheduler) deadline(wsID string) time.Time {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	return sc.timerDue[wsID]
+}
+
+func (sc *scheduler) resetLocked() {
+	for id, t := range sc.timers {
+		t.Stop()
+		delete(sc.timers, id)
+	}
+	clear(sc.timerDue)
+	clear(sc.pendingBusy)
 }

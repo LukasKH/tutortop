@@ -3,30 +3,18 @@
 package github
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 
 	"github.com/LukasKH/tutortop/internal/atomicfile"
 	"github.com/LukasKH/tutortop/internal/decode"
+	"github.com/LukasKH/tutortop/internal/events"
 	"golang.org/x/oauth2"
-)
-
-// defaultClientID is Tutortop's GitHub OAuth App client ID (public, no secret
-// needed for Device Flow). Override at build time with -ldflags or at runtime
-// with TUTORTOP_GITHUB_CLIENT_ID.
-var defaultClientID = ""
-
-const (
-	defaultWebBase = "https://github.com"
-	defaultAPIBase = "https://api.github.com"
-	oauthScope     = "repo"
 )
 
 // Sentinel errors callers and tests branch on.
@@ -34,13 +22,191 @@ var (
 	ErrNoClientID  = errors.New("GitHub sync is not configured: set TUTORTOP_GITHUB_CLIENT_ID to your GitHub OAuth App client ID")
 	ErrNotSignedIn = errors.New("not signed in to GitHub")
 	ErrAuthExpired = errors.New("GitHub sign-in expired; sign in again under Settings")
-	ErrBusy        = errors.New("wait for the tutor or writer to finish before syncing")
 )
 
 // DeviceCode is what the learner enters on GitHub's verification page.
 type DeviceCode struct {
 	UserCode        string `json:"userCode"`
 	VerificationURI string `json:"verificationUri"`
+}
+
+// authSession owns the OAuth Device Flow state, token persistence, and auth
+// expiry tracking under its own lock.
+type authSession struct {
+	tokens  *tokenStore
+	api     *apiClient
+	browser Browser
+
+	mu      sync.Mutex
+	pending *oauth2.DeviceAuthResponse
+	cancel  context.CancelFunc
+	gen     uint64
+	expired bool
+}
+
+func newAuthSession(configDir string, api *apiClient, browser Browser) *authSession {
+	return &authSession{
+		tokens:  newTokenStore(configDir),
+		api:     api,
+		browser: browser,
+	}
+}
+
+func (a *authSession) configured() bool {
+	return a.api.clientID() != ""
+}
+
+func (a *authSession) cachedUser() (user string, expired bool, err error) {
+	rec, _, err := a.tokens.load()
+	if err != nil || rec.Token == "" {
+		return "", false, err
+	}
+	a.mu.Lock()
+	expired = a.expired
+	a.mu.Unlock()
+	return rec.User, expired, nil
+}
+
+func (a *authSession) startSignIn(ctx context.Context) (DeviceCode, error) {
+	da, err := a.api.startDeviceFlow(ctx)
+	if err != nil {
+		return DeviceCode{}, err
+	}
+	a.mu.Lock()
+	if a.cancel != nil {
+		a.cancel()
+		a.cancel = nil
+	}
+	a.pending = da
+	a.mu.Unlock()
+	return DeviceCode{UserCode: da.UserCode, VerificationURI: da.VerificationURI}, nil
+}
+
+func (a *authSession) finishSignIn(ctx context.Context) (string, error) {
+	pollCtx, cancel := context.WithCancel(ctx)
+	a.mu.Lock()
+	da := a.pending
+	var myGen uint64
+	if da != nil {
+		if a.cancel != nil {
+			a.cancel()
+		}
+		a.gen++
+		myGen = a.gen
+		a.cancel = cancel
+	}
+	a.mu.Unlock()
+	defer func() {
+		cancel()
+		a.mu.Lock()
+		if a.gen == myGen {
+			a.cancel = nil
+		}
+		a.mu.Unlock()
+	}()
+	if da == nil {
+		return "", errors.New("start signing in first")
+	}
+	if a.browser != nil {
+		_ = a.browser.OpenURL(da.VerificationURI) // best effort; URL is also shown in Settings
+	}
+	rec, err := a.api.pollDeviceFlow(pollCtx, da)
+	if err != nil {
+		return "", err
+	}
+	user, err := a.api.currentUser(pollCtx, rec.Token)
+	if err != nil {
+		return "", fmt.Errorf("reading GitHub account: %w", err)
+	}
+	rec.User = user
+	if err := a.tokens.save(rec); err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	a.pending = nil
+	a.expired = false
+	a.mu.Unlock()
+	return user, nil
+}
+
+func (a *authSession) signOut() error {
+	a.mu.Lock()
+	a.pending = nil
+	a.expired = false
+	if a.cancel != nil {
+		a.cancel()
+		a.cancel = nil
+	}
+	a.mu.Unlock()
+	return a.tokens.clear()
+}
+
+func (a *authSession) cancelSignIn() {
+	a.mu.Lock()
+	if a.cancel != nil {
+		a.cancel()
+		a.cancel = nil
+	}
+	a.mu.Unlock()
+}
+
+func (a *authSession) require(ctx context.Context) (tokenRecord, error) {
+	rec, gen, err := a.tokens.load()
+	if err != nil {
+		return tokenRecord{}, err
+	}
+	if rec.Token == "" {
+		return tokenRecord{}, ErrNotSignedIn
+	}
+	if rec.User == "" {
+		user, err := a.api.currentUser(ctx, rec.Token)
+		if err != nil {
+			return tokenRecord{}, err
+		}
+		rec.User = user
+		_ = a.tokens.saveIfGen(gen, rec) // best effort; skip if SignOut raced us
+	}
+	return rec, nil
+}
+
+func (a *authSession) token() (tokenRecord, bool) {
+	rec, _, err := a.tokens.load()
+	if err != nil || rec.Token == "" {
+		return tokenRecord{}, false
+	}
+	return rec, true
+}
+
+func (a *authSession) validate(ctx context.Context) {
+	rec, gen, err := a.tokens.load()
+	if err != nil || rec.Token == "" {
+		return
+	}
+	user, err := a.api.currentUser(ctx, rec.Token)
+	if err != nil {
+		return
+	}
+	a.mu.Lock()
+	wasExpired := a.expired
+	a.expired = false
+	a.mu.Unlock()
+	if user != rec.User {
+		rec.User = user
+		_ = a.tokens.saveIfGen(gen, rec) // best effort; skip if SignOut raced us
+	}
+	if wasExpired {
+		events.Emit(events.SyncChanged, events.Sync{})
+	}
+}
+
+func (a *authSession) markExpired() {
+	a.mu.Lock()
+	changed := !a.expired
+	a.expired = true
+	a.mu.Unlock()
+	if changed {
+		events.Emit(events.SyncChanged, events.Sync{})
+	}
 }
 
 // tokenRecord is stored at <configDir>/github.json with 0600 permissions.
@@ -107,142 +273,4 @@ func (t *tokenStore) saveLocked(rec tokenRecord) error {
 		return err
 	}
 	return atomicfile.WriteMode(t.path, b, 0o600)
-}
-
-// deletedStore remembers GitHub repositories the learner deleted locally so
-// SyncAll mode does not immediately clone them back. Downloading a repo again
-// removes it from this list.
-type deletedStore struct {
-	path string
-	mu   sync.Mutex
-}
-
-func newDeletedStore(configDir string) *deletedStore {
-	return &deletedStore{path: filepath.Join(configDir, "github-deleted.json")}
-}
-
-func (d *deletedStore) load() map[string]bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.loadLocked()
-}
-
-func (d *deletedStore) add(repo string) error {
-	if repo == "" {
-		return nil
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	set := d.loadLocked()
-	if set[repo] {
-		return nil
-	}
-	set[repo] = true
-	return d.saveLocked(set)
-}
-
-func (d *deletedStore) remove(repo string) error {
-	if repo == "" {
-		return nil
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	set := d.loadLocked()
-	if !set[repo] {
-		return nil
-	}
-	delete(set, repo)
-	return d.saveLocked(set)
-}
-
-func (d *deletedStore) loadLocked() map[string]bool {
-	out := map[string]bool{}
-	b, err := os.ReadFile(d.path)
-	if err != nil {
-		return out
-	}
-	repos, err := decode.JSON[[]string](b)
-	if err != nil {
-		return out
-	}
-	for _, r := range repos {
-		out[r] = true
-	}
-	return out
-}
-
-func (d *deletedStore) saveLocked(set map[string]bool) error {
-	if err := os.MkdirAll(filepath.Dir(d.path), 0o755); err != nil {
-		return err
-	}
-	list := make([]string, 0, len(set))
-	for r := range set {
-		list = append(list, r)
-	}
-	slices.Sort(list)
-	b, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(d.path, b)
-}
-
-func (c *apiClient) oauthConfig() (*oauth2.Config, error) {
-	cid := c.clientID()
-	if cid == "" {
-		return nil, ErrNoClientID
-	}
-	return &oauth2.Config{
-		ClientID: cid,
-		Scopes:   []string{oauthScope},
-		Endpoint: oauth2.Endpoint{
-			DeviceAuthURL: c.webBase + "/login/device/code",
-			TokenURL:      c.webBase + "/login/oauth/access_token",
-		},
-	}, nil
-}
-
-func (c *apiClient) startDeviceFlow(ctx context.Context) (*oauth2.DeviceAuthResponse, error) {
-	cfg, err := c.oauthConfig()
-	if err != nil {
-		return nil, err
-	}
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.http)
-	da, err := cfg.DeviceAuth(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("starting GitHub sign-in: %w", err)
-	}
-	da.VerificationURI = cmp.Or(da.VerificationURI, "https://github.com/login/device")
-	// Add a 1s margin on GitHub's standard >=5s poll interval to absorb VM/WSL
-	// monotonic clock drift and avoid spurious slow_down responses.
-	if da.Interval >= 5 {
-		da.Interval++
-	}
-	return da, nil
-}
-
-func (c *apiClient) pollDeviceFlow(ctx context.Context, da *oauth2.DeviceAuthResponse) (tokenRecord, error) {
-	cfg, err := c.oauthConfig()
-	if err != nil {
-		return tokenRecord{}, err
-	}
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.http)
-	tok, err := cfg.DeviceAccessToken(ctx, da)
-	if err != nil {
-		if retErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
-			switch retErr.ErrorCode {
-			case "expired_token":
-				return tokenRecord{}, errors.New("GitHub sign-in code expired; try again")
-			case "access_denied":
-				return tokenRecord{}, errors.New("GitHub sign-in was cancelled")
-			default:
-				return tokenRecord{}, fmt.Errorf("GitHub sign-in failed: %s", cmp.Or(retErr.ErrorDescription, retErr.ErrorCode))
-			}
-		}
-		return tokenRecord{}, fmt.Errorf("checking GitHub sign-in: %w", err)
-	}
-	if tok.AccessToken == "" {
-		return tokenRecord{}, errors.New("GitHub did not return an access token")
-	}
-	return tokenRecord{Token: tok.AccessToken}, nil
 }

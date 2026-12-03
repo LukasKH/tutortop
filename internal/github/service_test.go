@@ -187,7 +187,7 @@ func (f *fakeGitHub) handlePutTopics(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeGitHub) handleGetRepo(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/repos/"), "/")
-	if len(parts) != 2 {
+	if len(parts) != 2 || parts[0] != f.user {
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "not found"})
 		return
 	}
@@ -227,10 +227,10 @@ func newTestDevice(t *testing.T, fg *fakeGitHub, mode settings.SyncMode) (*Servi
 	svc.api.clientIDValue = "test-client-id"
 	// Keep background debounce timers long by default so tests that drive sync
 	// explicitly don't race background timers; scheduler tests shorten them.
-	svc.milestoneDelay = time.Hour
-	svc.inactivityDelay = time.Hour
-	svc.idlePullEvery = time.Hour
-	svc.shutdownTimeout = 10 * time.Second
+	svc.sched.milestoneDelay = time.Hour
+	svc.sched.inactivityDelay = time.Hour
+	svc.sched.idlePullEvery = time.Hour
+	svc.sched.shutdownTimeout = 10 * time.Second
 	wsStore.OnChange(func(wsID string, kind workspace.ChangeKind) {
 		HandleWorkspaceChange(svc, wsID, kind)
 	})
@@ -241,7 +241,7 @@ func newTestDevice(t *testing.T, fg *fakeGitHub, mode settings.SyncMode) (*Servi
 func newSignedInDevice(t *testing.T, fg *fakeGitHub, mode settings.SyncMode) (*Service, *workspace.Store, *settings.Store, *fakeBrowser, *fakeBusy) {
 	t.Helper()
 	svc, wsStore, setStore, browser, busy := newTestDevice(t, fg, mode)
-	if err := svc.tokens.save(tokenRecord{Token: fg.validToken, User: fg.user}); err != nil {
+	if err := svc.auth.tokens.save(tokenRecord{Token: fg.validToken, User: fg.user}); err != nil {
 		t.Fatal(err)
 	}
 	return svc, wsStore, setStore, browser, busy
@@ -282,7 +282,7 @@ func TestDeviceFlowSignInAndOut(t *testing.T) {
 		t.Errorf("browser opened %v, want 1 verification URL", browser.urls)
 	}
 	if runtime.GOOS != "windows" {
-		info, err := os.Stat(svc.tokens.path)
+		info, err := os.Stat(svc.auth.tokens.path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -520,7 +520,7 @@ func TestSyncAllAutoLinksAutoClonesAndRespectsLocalDelete(t *testing.T) {
 func TestBusyWorkspaceDeferredUntilIdle(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svc, store, _, _, busy := newSignedInDevice(t, fg, settings.SyncAll)
-	svc.milestoneDelay = 20 * time.Millisecond
+	svc.sched.milestoneDelay = 20 * time.Millisecond
 	ctx := context.Background()
 
 	w, err := store.Create("Learn Zig", "claude")
@@ -632,19 +632,15 @@ func TestMilestoneDebounceNotStarvedByEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := NewService(wsStore, setStore, cfgDir, nil, nil)
-	svc.milestoneDelay = 5 * time.Second
-	svc.inactivityDelay = 5 * time.Minute
-	t.Cleanup(svc.stopAllTimers)
+	svc.sched.milestoneDelay = 5 * time.Second
+	svc.sched.inactivityDelay = 5 * time.Minute
+	t.Cleanup(svc.sched.stop)
 
 	HandleWorkspaceChange(svc, "learn-go", workspace.ChangeCommitted)
-	svc.mu.Lock()
-	milestoneDue := svc.timerDue["learn-go"]
-	svc.mu.Unlock()
+	milestoneDue := svc.sched.deadline("learn-go")
 
 	HandleWorkspaceChange(svc, "learn-go", workspace.ChangeEdited)
-	svc.mu.Lock()
-	afterEditDue := svc.timerDue["learn-go"]
-	svc.mu.Unlock()
+	afterEditDue := svc.sched.deadline("learn-go")
 
 	if !afterEditDue.Equal(milestoneDue) {
 		t.Errorf("ChangeEdited pushed back milestone deadline from %v to %v", milestoneDue, afterEditDue)
@@ -695,5 +691,44 @@ func TestServiceShutdownFlushesDirtyWorkWithoutCloning(t *testing.T) {
 	}
 	if got := wC.ReadDoc("NOTES.md"); strings.TrimSpace(got) != "flushed on shutdown" {
 		t.Errorf("PC C NOTES.md = %q, want flushed on shutdown", got)
+	}
+}
+
+func TestSyncIfIdleBackfillsMissingUserBeforeAutoLink(t *testing.T) {
+	fg := newFakeGitHub(t)
+	svc, store, _, _, _ := newTestDevice(t, fg, settings.SyncAll)
+	// Save a valid token with an empty cached User to exercise the backfill path.
+	if err := svc.auth.tokens.save(tokenRecord{Token: fg.validToken}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := store.Create("Learn OCaml", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pre-create a private tagged repo so ensureRepo hits adoptExistingRepo (which
+	// requires owner to be non-empty when fetching /repos/<owner>/<name>).
+	bareDir := filepath.Join(fg.remotesDir, repoPrefix+w.ID+".git")
+	if out, err := exec.Command("git", "init", "--bare", "-q", bareDir).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %s (%v)", out, err)
+	}
+	fg.mu.Lock()
+	fg.repos[repoPrefix+w.ID] = ghRepo{
+		Name:     repoPrefix + w.ID,
+		FullName: fg.user + "/" + repoPrefix + w.ID,
+		Private:  true,
+		CloneURL: bareDir,
+		HTMLURL:  "https://github.com/" + fg.user + "/" + repoPrefix + w.ID,
+		Topics:   []string{workspaceTopic},
+	}
+	fg.mu.Unlock()
+
+	svc.syncIfIdle(context.Background(), w.ID)
+
+	if st := svc.WorkspaceStatus(w.ID); st.State != StateSynced {
+		t.Fatalf("WorkspaceStatus after syncIfIdle = %+v, want synced", st)
+	}
+	acct, err := svc.Account()
+	if err != nil || acct.User != fg.user {
+		t.Fatalf("Account after backfill = %+v, %v; want user %q", acct, err, fg.user)
 	}
 }
