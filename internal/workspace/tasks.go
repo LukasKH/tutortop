@@ -311,7 +311,7 @@ func (w *Workspace) Job(id string, mode CheckMode) (sandbox.Job, error) {
 }
 
 func (w *Workspace) taskInfo(id string) (TaskInfo, error) {
-	if !validName(id) {
+	if !ValidName(id) {
 		return TaskInfo{}, fmt.Errorf("invalid task id %q", id)
 	}
 	info, err := readYAML[TaskInfo](w.path("tasks", id, "task.yaml"))

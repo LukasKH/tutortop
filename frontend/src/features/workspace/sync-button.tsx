@@ -22,7 +22,7 @@ export function WorkspaceSyncControl({ wsId }: { wsId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  if (!account) return null;
+  if (!account || !account.configured) return null;
 
   const status = statuses[wsId];
   const state = status?.state ?? SyncState.StateLocal;

@@ -88,7 +88,7 @@ func (w *Workspace) toolchainSpecs() ([]sandbox.ToolchainSpec, error) {
 }
 
 func (w *Workspace) toolchainSpec(language string) (sandbox.ToolchainSpec, error) {
-	if !validName(language) {
+	if !ValidName(language) {
 		return sandbox.ToolchainSpec{}, fmt.Errorf("unsupported language %q", language)
 	}
 	spec, err := readYAML[sandbox.ToolchainSpec](w.path(".tutortop", "toolchains", language+".yaml"))
@@ -112,7 +112,7 @@ func (s *Store) ToolchainsInUse() ([]sandbox.Toolchain, error) {
 	}
 	var out []sandbox.Toolchain
 	for _, e := range entries {
-		if !e.IsDir() || !validName(e.Name()) {
+		if !e.IsDir() || !ValidName(e.Name()) {
 			continue
 		}
 		w, err := s.Open(e.Name())

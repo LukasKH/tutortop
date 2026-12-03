@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LukasKH/tutortop/internal/events"
 	"github.com/LukasKH/tutortop/internal/sandbox"
 	"github.com/LukasKH/tutortop/internal/settings"
 	"github.com/LukasKH/tutortop/internal/workspace"
@@ -393,10 +394,21 @@ func TestConflictDetectionAndResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Both machines make conflicting edits to NOTES.md AND independent non-conflicting
+	// work (PC A writes MISSION.md and records attempt 0001-a; PC B records attempt 0002-b).
+	if _, err := wA.SaveMission("mission from A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := wA.RecordAttempt(workspace.Attempt{TaskID: "0001-a", Kind: workspace.AttemptSubmit, Status: sandbox.StatusPassed}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := wA.SaveNotes("notes from A"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := wB.RecordAttempt(workspace.Attempt{TaskID: "0002-b", Kind: workspace.AttemptSubmit, Status: sandbox.StatusPassed}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := wB.SaveNotes("notes from B"); err != nil {
@@ -420,6 +432,13 @@ func TestConflictDetectionAndResolution(t *testing.T) {
 	st, err = svcB.ResolveConflict(ctx, wB.ID, workspace.ConflictKeepLocal)
 	if err != nil || st.State != StateSynced {
 		t.Fatalf("ResolveConflict(keep local) = %+v, %v", st, err)
+	}
+	// Non-conflicting MISSION.md and union-merged attempts from PC A must survive!
+	if got := strings.TrimSpace(wB.ReadDoc("MISSION.md")); got != "mission from A" {
+		t.Errorf("PC B MISSION.md = %q after KeepLocal, want non-conflicting file preserved", got)
+	}
+	if attempts, err := wB.Attempts(); err != nil || len(attempts) != 2 {
+		t.Errorf("PC B attempts = %+v, %v; want both machines' progress preserved", attempts, err)
 	}
 	if _, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil {
 		t.Fatal(err)
@@ -532,7 +551,7 @@ func TestBusyWorkspaceDeferredUntilIdle(t *testing.T) {
 	t.Fatalf("deferred sync did not complete after NotifyIdle: state = %q", svc.WorkspaceStatus(w.ID).State)
 }
 
-func TestEnsureRepoRefusesPublicRepo(t *testing.T) {
+func TestPublicAndUntaggedReposRejected(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svc, store, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
 	ctx := context.Background()
@@ -541,17 +560,107 @@ func TestEnsureRepoRefusesPublicRepo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Pre-create a PUBLIC repo with the same name on GitHub.
+	// Pre-create a PUBLIC tagged repo and a PRIVATE untagged repo on GitHub.
 	fg.mu.Lock()
 	fg.repos[repoPrefix+w.ID] = ghRepo{
 		Name:     repoPrefix + w.ID,
 		FullName: fg.user + "/" + repoPrefix + w.ID,
 		Private:  false,
+		Topics:   []string{workspaceTopic},
+	}
+	fg.repos[repoPrefix+"untagged"] = ghRepo{
+		Name:     repoPrefix + "untagged",
+		FullName: fg.user + "/" + repoPrefix + "untagged",
+		Private:  true,
+		Topics:   []string{},
 	}
 	fg.mu.Unlock()
 
+	// Public repo must not be listed in RemoteWorkspaces, downloaded, or adopted.
+	remotes, err := svc.RemoteWorkspaces(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remotes) != 0 {
+		t.Errorf("RemoteWorkspaces included public or untagged repo: %+v", remotes)
+	}
+	if _, err := svc.DownloadWorkspace(ctx, fg.user+"/"+repoPrefix+w.ID); err == nil {
+		t.Error("DownloadWorkspace accepted a public repository; want error")
+	}
+	if _, err := svc.DownloadWorkspace(ctx, fg.user+"/"+repoPrefix+"untagged"); err == nil {
+		t.Error("DownloadWorkspace accepted an untagged repository; want error")
+	}
 	if _, err := svc.LinkWorkspace(ctx, w.ID); err == nil {
-		t.Fatal("LinkWorkspace adopted an existing public repository; want error")
+		t.Error("LinkWorkspace adopted an existing public repository; want error")
+	}
+
+	// Private untagged repo must also be refused when LinkWorkspace tries to adopt it.
+	wUntagged, err := store.Create("Untagged", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.LinkWorkspace(ctx, wUntagged.ID); err == nil {
+		t.Error("LinkWorkspace adopted an existing untagged repository; want error")
+	}
+}
+
+func TestZeroLastSyncedAtOmittedFromJSON(t *testing.T) {
+	stBytes, err := json.Marshal(WorkspaceStatus{WorkspaceID: "learn-go", State: StateSynced, Conflicts: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(stBytes), "lastSyncedAt") {
+		t.Errorf("zero WorkspaceStatus.LastSyncedAt should be omitted from JSON, got: %s", stBytes)
+	}
+	evBytes, err := json.Marshal(events.Sync{Workspace: "learn-go", State: string(StateSynced)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(evBytes), "lastSyncedAt") {
+		t.Errorf("zero events.Sync.LastSyncedAt should be omitted from JSON, got: %s", evBytes)
+	}
+}
+
+func TestMilestoneDebounceNotStarvedByEdits(t *testing.T) {
+	fg := newFakeGitHub(t)
+	svc, store, _, _, _ := newSignedInDevice(t, fg, settings.SyncAll)
+	svc.milestoneDelay = 40 * time.Millisecond
+	svc.inactivityDelay = 5 * time.Second
+
+	w, err := store.Create("Learn Elixir", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fire a 40ms milestone followed immediately by a 5s edit; the 40ms deadline must win.
+	HandleWorkspaceChange(svc, w.ID, workspace.ChangeCommitted)
+	HandleWorkspaceChange(svc, w.ID, workspace.ChangeEdited)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if svc.WorkspaceStatus(w.ID).State == StateSynced {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("milestone sync was starved by later ChangeEdited: state = %q", svc.WorkspaceStatus(w.ID).State)
+}
+
+func TestDeletedStoreConcurrentAccess(t *testing.T) {
+	ds := newDeletedStore(t.TempDir())
+	var wg sync.WaitGroup
+	for i := range 20 {
+		repo := "octocat/tutortop-ws-" + string(rune('a'+i))
+		wg.Go(func() {
+			if err := ds.add(repo); err != nil {
+				t.Errorf("add %s: %v", repo, err)
+			}
+			_ = ds.load()
+		})
+	}
+	wg.Wait()
+	got := ds.load()
+	if len(got) != 20 {
+		t.Errorf("deletedStore has %d entries after 20 concurrent adds, want 20", len(got))
 	}
 }
 

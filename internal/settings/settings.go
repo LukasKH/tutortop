@@ -151,7 +151,7 @@ func (s *Store) Save(p Prefs) error {
 		return err
 	}
 	s.mu.Lock()
-	prevBytes, _ := os.ReadFile(s.path)
+	prevBytes, _ := os.ReadFile(s.path) // missing file means default SyncOff
 	prevMode := load(prevBytes).SyncMode
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		s.mu.Unlock()

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/LukasKH/tutortop/internal/atomicfile"
 	"github.com/LukasKH/tutortop/internal/decode"
@@ -50,24 +51,54 @@ type tokenRecord struct {
 
 type tokenStore struct {
 	path string
+	mu   sync.Mutex
+	gen  uint64 // incremented on clear() so stale background saves never resurrect signed-out tokens
 }
 
 func newTokenStore(configDir string) *tokenStore {
 	return &tokenStore{path: filepath.Join(configDir, "github.json")}
 }
 
-func (t *tokenStore) load() (tokenRecord, error) {
+func (t *tokenStore) load() (tokenRecord, uint64, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	b, err := os.ReadFile(t.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return tokenRecord{}, nil
+		return tokenRecord{}, t.gen, nil
 	}
 	if err != nil {
-		return tokenRecord{}, err
+		return tokenRecord{}, t.gen, err
 	}
-	return decode.JSON[tokenRecord](b)
+	rec, err := decode.JSON[tokenRecord](b)
+	return rec, t.gen, err
 }
 
 func (t *tokenStore) save(rec tokenRecord) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.saveLocked(rec)
+}
+
+func (t *tokenStore) saveIfGen(gen uint64, rec tokenRecord) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.gen != gen {
+		return nil // SignOut happened after the load; do not resurrect the token
+	}
+	return t.saveLocked(rec)
+}
+
+func (t *tokenStore) clear() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.gen++
+	if err := os.Remove(t.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (t *tokenStore) saveLocked(rec tokenRecord) error {
 	if err := os.MkdirAll(filepath.Dir(t.path), 0o755); err != nil {
 		return err
 	}
@@ -78,18 +109,12 @@ func (t *tokenStore) save(rec tokenRecord) error {
 	return atomicfile.WriteMode(t.path, b, 0o600)
 }
 
-func (t *tokenStore) clear() error {
-	if err := os.Remove(t.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
 // deletedStore remembers GitHub repositories the learner deleted locally so
 // SyncAll mode does not immediately clone them back. Downloading a repo again
 // removes it from this list.
 type deletedStore struct {
 	path string
+	mu   sync.Mutex
 }
 
 func newDeletedStore(configDir string) *deletedStore {
@@ -97,6 +122,40 @@ func newDeletedStore(configDir string) *deletedStore {
 }
 
 func (d *deletedStore) load() map[string]bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.loadLocked()
+}
+
+func (d *deletedStore) add(repo string) error {
+	if repo == "" {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	set := d.loadLocked()
+	if set[repo] {
+		return nil
+	}
+	set[repo] = true
+	return d.saveLocked(set)
+}
+
+func (d *deletedStore) remove(repo string) error {
+	if repo == "" {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	set := d.loadLocked()
+	if !set[repo] {
+		return nil
+	}
+	delete(set, repo)
+	return d.saveLocked(set)
+}
+
+func (d *deletedStore) loadLocked() map[string]bool {
 	out := map[string]bool{}
 	b, err := os.ReadFile(d.path)
 	if err != nil {
@@ -112,31 +171,7 @@ func (d *deletedStore) load() map[string]bool {
 	return out
 }
 
-func (d *deletedStore) add(repo string) error {
-	if repo == "" {
-		return nil
-	}
-	set := d.load()
-	if set[repo] {
-		return nil
-	}
-	set[repo] = true
-	return d.save(set)
-}
-
-func (d *deletedStore) remove(repo string) error {
-	if repo == "" {
-		return nil
-	}
-	set := d.load()
-	if !set[repo] {
-		return nil
-	}
-	delete(set, repo)
-	return d.save(set)
-}
-
-func (d *deletedStore) save(set map[string]bool) error {
+func (d *deletedStore) saveLocked(set map[string]bool) error {
 	if err := os.MkdirAll(filepath.Dir(d.path), 0o755); err != nil {
 		return err
 	}

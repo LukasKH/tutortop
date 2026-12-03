@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Clipboard } from "@wailsio/runtime";
+import { Browser, Clipboard } from "@wailsio/runtime";
 import { GitHubService, SyncMode, errorText, type Account, type GitHubDeviceCode } from "@/lib/api";
 import { loadSync, setSyncAccount, useSync } from "@/lib/sync";
 import { FIELD, FIELD_LABEL, FIELD_NOTE, SettingRow } from "@/features/settings/settings-dialog";
@@ -175,7 +175,11 @@ export function SyncSetting({ mode, onChangeMode }: Props) {
       <p className={FIELD_NOTE}>
         Synced workspaces are stored in private repositories named <code>tutortop-&lt;workspace&gt;</code> on your GitHub account. Progress syncs automatically
         on startup, after milestones or inactivity, and in the background when you close Tutortop. Deleting a local workspace leaves its GitHub repository
-        intact.
+        intact. Signing out removes the token from this computer; you can also revoke Tutortop's access in{" "}
+        <button type="button" className="underline hover:text-foreground" onClick={() => Browser.OpenURL("https://github.com/settings/applications")}>
+          GitHub Applications
+        </button>
+        .
       </p>
     </div>
   );

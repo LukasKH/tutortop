@@ -15,7 +15,7 @@ import (
 
 // SaveLastRun keeps a task's latest test run, replacing the one before.
 func (w *Workspace) SaveLastRun(taskID string, res sandbox.Result) error {
-	if !validName(taskID) {
+	if !ValidName(taskID) {
 		return fmt.Errorf("invalid task id %q", taskID)
 	}
 	w.mu.Lock()
@@ -32,7 +32,7 @@ func (w *Workspace) SaveLastRun(taskID string, res sandbox.Result) error {
 
 // LastRun returns a task's latest test run, if it was run.
 func (w *Workspace) LastRun(taskID string) (sandbox.Result, bool) {
-	if !validName(taskID) {
+	if !ValidName(taskID) {
 		return sandbox.Result{}, false
 	}
 	res, err := readJSON[sandbox.Result](w.lastRunPath(taskID))

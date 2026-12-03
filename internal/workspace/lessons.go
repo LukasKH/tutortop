@@ -384,7 +384,7 @@ func headings(md string) []string {
 }
 
 func (w *Workspace) lessonInfo(id string) (LessonInfo, error) {
-	if !validName(id) {
+	if !ValidName(id) {
 		return LessonInfo{}, fmt.Errorf("invalid lesson id %q", id)
 	}
 	info, err := readYAML[LessonInfo](w.path("lessons", id, "lesson.yaml"))

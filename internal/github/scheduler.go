@@ -76,23 +76,44 @@ func NotifySettingsChanged(s *Service) {
 }
 
 // ServiceShutdown is called by Wails after agents stop on quit. It waits for
-// background sync goroutines to exit cleanly, then performs a bounded
+// background sync goroutines to exit cleanly, then performs a strictly bounded
 // push-only flush of linked workspaces without cloning new repos.
 func (s *Service) ServiceShutdown() error {
 	s.stopAllTimers()
 	s.stopOnce.Do(s.stopRun)
-	s.wg.Wait()
+
+	ctx, cancel := context.WithTimeout(context.Background(), s.shutdownTimeout)
+	defer cancel()
+
+	// Wait for background goroutines up to shutdownTimeout so quit never hangs
+	// Wails' main thread.
+	bgDone := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(bgDone)
+	}()
+	select {
+	case <-bgDone:
+	case <-ctx.Done():
+		return nil
+	}
 
 	if s.settings.Load().SyncMode == settings.SyncOff || !workspace.GitAvailable() {
 		return nil
 	}
-	rec, err := s.tokens.load()
+	rec, _, err := s.tokens.load()
 	if err != nil || rec.Token == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), s.shutdownTimeout)
-	defer cancel()
-	s.flushOnShutdown(ctx, rec)
+	flushDone := make(chan struct{})
+	go func() {
+		s.flushOnShutdown(ctx, rec)
+		close(flushDone)
+	}()
+	select {
+	case <-flushDone:
+	case <-ctx.Done():
+	}
 	return nil
 }
 
@@ -131,15 +152,26 @@ func (s *Service) scheduleSync(wsID string, delay time.Duration) {
 	if s.settings.Load().SyncMode == settings.SyncOff {
 		return
 	}
+	due := time.Now().Add(delay)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped {
 		return
 	}
+	// Never let a longer inactivity timer (5m) push back an already-pending
+	// shorter milestone timer (5s).
+	if prevDue, ok := s.timerDue[wsID]; ok && prevDue.Before(due) {
+		return
+	}
 	if prev := s.timers[wsID]; prev != nil {
 		prev.Stop()
 	}
+	s.timerDue[wsID] = due
 	s.timers[wsID] = time.AfterFunc(delay, func() {
+		s.mu.Lock()
+		delete(s.timerDue, wsID)
+		delete(s.timers, wsID)
+		s.mu.Unlock()
 		s.goRun(func() {
 			ctx, cancel := context.WithTimeout(s.runCtx, 45*time.Second)
 			defer cancel()
@@ -156,6 +188,7 @@ func (s *Service) stopAllTimers() {
 		t.Stop()
 		delete(s.timers, id)
 	}
+	clear(s.timerDue)
 	clear(s.pendingBusy)
 	if s.cancelSignIn != nil {
 		s.cancelSignIn()
@@ -172,7 +205,7 @@ func (s *Service) syncIfIdle(ctx context.Context, wsID string) {
 		s.markPendingBusy(wsID)
 		return
 	}
-	rec, err := s.tokens.load()
+	rec, _, err := s.tokens.load()
 	if err != nil || rec.Token == "" {
 		return
 	}
@@ -220,6 +253,7 @@ func (s *Service) onWorkspaceDeleted(wsID string) {
 		t.Stop()
 		delete(s.timers, wsID)
 	}
+	delete(s.timerDue, wsID)
 	delete(s.pendingBusy, wsID)
 	delete(s.statuses, wsID)
 	s.mu.Unlock()

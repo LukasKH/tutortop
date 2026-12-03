@@ -55,8 +55,10 @@ func GitAvailable() bool {
 	return err == nil
 }
 
-// Clone clones remoteURL into <Root>/<wsID> under the workspace mutex so
-// concurrent clones of the same workspace never race or wipe each other.
+// Clone clones remoteURL into a hidden temporary directory under Root, validates
+// that it is a Tutortop workspace, and atomically renames it into <Root>/<wsID>
+// under the workspace mutex so partial clones never appear in List() or race
+// Store.Create.
 func (s *Store) Clone(ctx context.Context, remoteURL, wsID, token string) (*Workspace, error) {
 	if !ValidName(wsID) {
 		return nil, fmt.Errorf("invalid workspace id %q", wsID)
@@ -67,21 +69,28 @@ func (s *Store) Clone(ctx context.Context, remoteURL, wsID, token string) (*Work
 	if err := os.MkdirAll(s.Root, 0o755); err != nil {
 		return nil, err
 	}
+	tmpDir, err := os.MkdirTemp(s.Root, ".clone-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }() // no-op after successful rename
+
+	if _, err := runGit(ctx, s.Root, token, "clone", remoteURL, tmpDir); err != nil {
+		return nil, err
+	}
+	meta, err := readJSON[Meta](filepath.Join(tmpDir, ".tutortop", "workspace.json"))
+	if err != nil {
+		return nil, fmt.Errorf("cloned repository isn't a valid Tutortop workspace: %w", err)
+	}
+
 	w := s.workspace(wsID)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-
 	if _, err := os.Stat(w.Dir); err == nil {
 		return nil, fmt.Errorf("workspace %q already exists locally", wsID)
 	}
-	if _, err := runGit(ctx, s.Root, token, "clone", remoteURL, w.Dir); err != nil {
-		_ = os.RemoveAll(w.Dir) // clean up partial clone on failure
+	if err := os.Rename(tmpDir, w.Dir); err != nil {
 		return nil, err
-	}
-	meta, err := readJSON[Meta](w.path(".tutortop", "workspace.json"))
-	if err != nil {
-		_ = os.RemoveAll(w.Dir) // remove non-Tutortop repo
-		return nil, fmt.Errorf("cloned repository isn't a valid Tutortop workspace: %w", err)
 	}
 	w.Meta = meta
 	_ = w.ensureSyncFilesLocked() // best effort; cloned workspace is already usable
@@ -130,40 +139,37 @@ func (w *Workspace) RemoveOrigin(ctx context.Context) error {
 }
 
 // SyncRemote commits dirty files, fetches origin, reconciles branches, and
-// pushes under w.mu. When canMutate is non-nil and returns false right before
-// mutating files, SyncRemote returns Skipped=true without touching the tree.
+// pushes. w.mu is held only for local commits and merges—never during network
+// fetch or push—so autosave and test runs stay responsive on slow networks.
 func (w *Workspace) SyncRemote(ctx context.Context, token string, canMutate func() bool) (SyncResult, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	branch, remoteRef, err := w.prepareRemoteLocked(ctx, token)
+	branch, err := w.prepareLocal(ctx)
 	if err != nil {
 		return SyncResult{}, err
 	}
-	if remoteRef == "" {
-		return SyncResult{}, gitPush(ctx, w.Dir, branch, "", token)
-	}
-	if !gitHasCommonAncestor(ctx, w.Dir, remoteRef) {
-		return SyncResult{Conflicts: gitDiffFiles(ctx, w.Dir, remoteRef)}, ErrConflict
-	}
-	ahead, behind, err := gitAheadBehind(ctx, w.Dir, remoteRef)
-	if err != nil {
+	if _, err := runGit(ctx, w.Dir, token, "fetch", "origin", "--prune"); err != nil {
 		return SyncResult{}, err
 	}
-	return w.reconcileLocked(ctx, branch, remoteRef, token, ahead, behind, canMutate)
+	res, remoteRef, needPush, err := w.reconcileAfterFetch(ctx, branch, canMutate)
+	if err != nil || !needPush {
+		return res, err
+	}
+	// Keep res.Pulled=true even if the subsequent push fails so callers refresh
+	// the UI for the merged commits already on disk.
+	return res, gitPush(ctx, w.Dir, branch, remoteRef, token)
 }
 
 // PushOnly commits dirty work and pushes to origin if the local branch is ahead
 // (or the remote is empty). Used during app shutdown so quit never merges or
 // downloads new data.
 func (w *Workspace) PushOnly(ctx context.Context, token string) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	branch, remoteRef, err := w.prepareRemoteLocked(ctx, token)
+	branch, err := w.prepareLocal(ctx)
 	if err != nil {
 		return err
 	}
+	if _, err := runGit(ctx, w.Dir, token, "fetch", "origin", "--prune"); err != nil {
+		return err
+	}
+	remoteRef := gitRemoteBranch(ctx, w.Dir, branch)
 	if remoteRef == "" {
 		return gitPush(ctx, w.Dir, branch, "", token)
 	}
@@ -177,80 +183,127 @@ func (w *Workspace) PushOnly(ctx context.Context, token string) error {
 	return gitPush(ctx, w.Dir, branch, remoteRef, token)
 }
 
-// ResolveConflict resolves a diverged workspace (including delete/modify,
-// binary, and unrelated-history conflicts) using choice, then pushes.
+// ResolveConflict resolves a diverged workspace while preserving non-conflicting
+// changes and merge=union progress from both machines, then pushes.
 func (w *Workspace) ResolveConflict(ctx context.Context, token string, choice ConflictChoice) error {
 	if !choice.Valid() {
 		return fmt.Errorf("unknown conflict choice %q", choice)
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	branch, remoteRef, err := w.prepareRemoteLocked(ctx, token)
+	branch, err := w.prepareLocal(ctx)
 	if err != nil {
 		return err
 	}
-	if remoteRef != "" {
-		if err := gitResolveMerge(ctx, w.Dir, remoteRef, choice); err != nil {
-			return err
-		}
+	if _, err := runGit(ctx, w.Dir, token, "fetch", "origin", "--prune"); err != nil {
+		return err
+	}
+	w.mu.Lock()
+	remoteRef, mergeErr := w.resolveMergeLocked(ctx, branch, choice)
+	w.mu.Unlock()
+	if mergeErr != nil {
+		return mergeErr
 	}
 	return gitPush(ctx, w.Dir, branch, remoteRef, token)
 }
 
-func (w *Workspace) prepareRemoteLocked(ctx context.Context, token string) (branch, remoteRef string, err error) {
-	if err := checkGitState(w.Dir); err != nil {
-		return "", "", err
-	}
-	if err := w.ensureSyncFilesLocked(); err != nil {
-		return "", "", err
-	}
-	dirty, err := gitIsDirty(ctx, w.Dir)
-	if err != nil {
-		return "", "", err
-	}
-	if dirty {
-		w.commitSilent("Sync workspace progress")
-	}
-	branch, err = gitCurrentBranch(ctx, w.Dir)
-	if err != nil {
-		return "", "", err
-	}
-	if _, err := runGit(ctx, w.Dir, token, "fetch", "origin", "--prune"); err != nil {
-		return "", "", err
-	}
-	return branch, gitRemoteBranch(ctx, w.Dir, branch), nil
+func (w *Workspace) prepareLocal(ctx context.Context) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.prepareLocalLocked(ctx)
 }
 
-func (w *Workspace) reconcileLocked(ctx context.Context, branch, remoteRef, token string, ahead, behind int, canMutate func() bool) (SyncResult, error) {
+func (w *Workspace) prepareLocalLocked(ctx context.Context) (string, error) {
+	if err := checkGitState(w.Dir); err != nil {
+		return "", err
+	}
+	if err := w.ensureSyncFilesLocked(); err != nil {
+		return "", err
+	}
+	if err := w.commitIfDirtyLocked(ctx); err != nil {
+		return "", err
+	}
+	return gitCurrentBranch(ctx, w.Dir)
+}
+
+func (w *Workspace) commitIfDirtyLocked(ctx context.Context) error {
+	dirty, err := gitIsDirty(ctx, w.Dir)
+	if err != nil || !dirty {
+		return err
+	}
+	w.commitSilent("Sync workspace progress")
+	stillDirty, err := gitIsDirty(ctx, w.Dir)
+	if err != nil {
+		return err
+	}
+	if stillDirty {
+		return errors.New("could not commit local workspace changes before syncing")
+	}
+	return nil
+}
+
+func (w *Workspace) reconcileAfterFetch(ctx context.Context, branch string, canMutate func() bool) (res SyncResult, remoteRef string, needPush bool, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if err := checkGitState(w.Dir); err != nil {
+		return SyncResult{}, "", false, err
+	}
+	if err := w.commitIfDirtyLocked(ctx); err != nil {
+		return SyncResult{}, "", false, err
+	}
+	remoteRef = gitRemoteBranch(ctx, w.Dir, branch)
+	if remoteRef == "" {
+		return SyncResult{}, "", true, nil
+	}
+	if !gitHasCommonAncestor(ctx, w.Dir, remoteRef) {
+		return SyncResult{Conflicts: gitDiffFiles(ctx, w.Dir, remoteRef)}, remoteRef, false, ErrConflict
+	}
+	ahead, behind, err := gitAheadBehind(ctx, w.Dir, remoteRef)
+	if err != nil {
+		return SyncResult{}, remoteRef, false, err
+	}
 	switch {
 	case ahead == 0 && behind == 0:
-		return SyncResult{}, nil
+		return SyncResult{}, remoteRef, false, nil
 	case behind == 0:
-		return SyncResult{}, gitPush(ctx, w.Dir, branch, remoteRef, token)
+		return SyncResult{}, remoteRef, true, nil
 	case ahead == 0:
 		if canMutate != nil && !canMutate() {
-			return SyncResult{Skipped: true}, nil
+			return SyncResult{Skipped: true}, remoteRef, false, nil
 		}
 		if _, err := runGit(ctx, w.Dir, "", "merge", "--ff-only", remoteRef); err != nil {
-			return SyncResult{}, err
+			return SyncResult{}, remoteRef, false, err
 		}
-		return SyncResult{Pulled: true}, nil
+		return SyncResult{Pulled: true}, remoteRef, false, nil
 	default:
 		if canMutate != nil && !canMutate() {
-			return SyncResult{Skipped: true}, nil
+			return SyncResult{Skipped: true}, remoteRef, false, nil
 		}
 		conflicts, err := gitMergeClean(ctx, w.Dir, remoteRef)
 		if errors.Is(err, ErrConflict) {
-			return SyncResult{Conflicts: conflicts}, ErrConflict
+			return SyncResult{Conflicts: conflicts}, remoteRef, false, ErrConflict
 		}
 		if err != nil {
-			return SyncResult{}, err
+			return SyncResult{}, remoteRef, false, err
 		}
-		// Keep Pulled=true even if the subsequent push fails so callers refresh
-		// the UI for the merged commits on disk.
-		return SyncResult{Pulled: true}, gitPush(ctx, w.Dir, branch, remoteRef, token)
+		return SyncResult{Pulled: true}, remoteRef, true, nil
 	}
+}
+
+func (w *Workspace) resolveMergeLocked(ctx context.Context, branch string, choice ConflictChoice) (string, error) {
+	if err := checkGitState(w.Dir); err != nil {
+		return "", err
+	}
+	if err := w.commitIfDirtyLocked(ctx); err != nil {
+		return "", err
+	}
+	remoteRef := gitRemoteBranch(ctx, w.Dir, branch)
+	if remoteRef == "" {
+		return "", nil
+	}
+	if err := gitResolveMerge(ctx, w.Dir, remoteRef, choice); err != nil {
+		return remoteRef, err
+	}
+	return remoteRef, nil
 }
 
 func (w *Workspace) git(args ...string) {
@@ -269,14 +322,21 @@ func checkGitState(dir string) error {
 
 func gitCurrentBranch(ctx context.Context, dir string) (string, error) {
 	out, err := runGit(ctx, dir, "", "symbolic-ref", "--short", "HEAD")
+	if err == nil {
+		if branch := strings.TrimSpace(out); branch != "" {
+			return branch, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if _, headErr := runGit(ctx, dir, "", "rev-parse", "--verify", "--quiet", "HEAD"); headErr == nil {
+		return "", ErrDetachedHead
+	}
 	if err != nil {
-		return "", ErrDetachedHead
+		return "", err
 	}
-	branch := strings.TrimSpace(out)
-	if branch == "" {
-		return "", ErrDetachedHead
-	}
-	return branch, nil
+	return "", ErrDetachedHead
 }
 
 func gitIsDirty(ctx context.Context, dir string) (bool, error) {
@@ -346,7 +406,6 @@ func gitMergeClean(ctx context.Context, dir, remoteRef string) ([]string, error)
 	_, err := runGit(ctx, dir, "",
 		"-c", "user.name=Tutortop",
 		"-c", "user.email=tutortop@localhost",
-		"-c", "commit.gpgsign=false",
 		"merge", "--no-edit", remoteRef,
 	)
 	if err == nil {
@@ -368,42 +427,96 @@ func gitMergeClean(ctx context.Context, dir, remoteRef string) ([]string, error)
 	return nil, err
 }
 
+// gitResolveMerge merges remoteRef with -X ours|theirs so non-conflicting files
+// and merge=union progress logs from both sides are preserved, then resolves
+// any remaining tree/delete/binary conflicts according to choice.
 func gitResolveMerge(ctx context.Context, dir, remoteRef string, choice ConflictChoice) error {
+	var strategy string
 	switch choice {
 	case ConflictKeepLocal:
-		_, err := runGit(ctx, dir, "",
-			"-c", "user.name=Tutortop",
-			"-c", "user.email=tutortop@localhost",
-			"-c", "commit.gpgsign=false",
-			"merge", "-s", "ours", "--no-edit", "--allow-unrelated-histories", remoteRef,
-		)
-		if err != nil {
-			_, _ = runGit(ctx, dir, "", "merge", "--abort") // restore clean tree on failure
-		}
-		return err
+		strategy = "ours"
 	case ConflictUseRemote:
-		// Start a merge without committing (tolerating conflicts), reset tree
-		// and index to remoteRef's exact snapshot (handling delete/modify and
-		// binary conflicts), then finalize the merge commit.
-		_, _ = runGit(ctx, dir, "",
-			"-c", "user.name=Tutortop",
-			"-c", "user.email=tutortop@localhost",
-			"-c", "commit.gpgsign=false",
-			"merge", "--no-commit", "--no-ff", "--allow-unrelated-histories", remoteRef,
-		) // non-zero exit is expected when conflicts exist
-		if _, err := runGit(ctx, dir, "", "read-tree", "--reset", "-u", remoteRef); err != nil {
-			_, _ = runGit(ctx, dir, "", "merge", "--abort") // restore clean tree on failure
+		strategy = "theirs"
+	}
+	_, mergeErr := runGit(ctx, dir, "",
+		"-c", "user.name=Tutortop",
+		"-c", "user.email=tutortop@localhost",
+		"merge", "--no-commit", "--no-ff", "--allow-unrelated-histories", "-X", strategy, remoteRef,
+	)
+	if err := resolveUnmergedPaths(ctx, dir, choice); err != nil {
+		_, _ = runGit(ctx, dir, "", "merge", "--abort") // restore clean tree on failure
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "MERGE_HEAD")); errors.Is(err, os.ErrNotExist) {
+		return mergeErr // nothing to commit (already up to date, or merge failed before starting)
+	}
+	_, err := runGit(ctx, dir, "",
+		"-c", "user.name=Tutortop",
+		"-c", "user.email=tutortop@localhost",
+		"commit", "--no-edit", "--allow-empty",
+	)
+	if err != nil {
+		_, _ = runGit(ctx, dir, "", "merge", "--abort") // restore clean tree on failure
+	}
+	return err
+}
+
+func resolveUnmergedPaths(ctx context.Context, dir string, choice ConflictChoice) error {
+	out, err := runGit(ctx, dir, "", "status", "--porcelain", "-z")
+	if err != nil {
+		return err
+	}
+	entries := strings.Split(out, "\x00")
+	for i := 0; i < len(entries); i++ {
+		entry := entries[i]
+		if len(entry) < 4 {
+			continue
+		}
+		xy := entry[:2]
+		path := entry[3:]
+		// Renames/copies in porcelain -z carry a second NUL-terminated source path.
+		if xy[0] == 'R' || xy[0] == 'C' {
+			i++
+		}
+		if !isUnmergedStatus(xy) {
+			continue
+		}
+		if err := resolveOneConflict(ctx, dir, xy, path, choice); err != nil {
 			return err
 		}
-		_, err := runGit(ctx, dir, "",
-			"-c", "user.name=Tutortop",
-			"-c", "user.email=tutortop@localhost",
-			"-c", "commit.gpgsign=false",
-			"commit", "-m", "Resolve sync conflict (use GitHub version)", "--allow-empty",
-		)
-		if err != nil {
-			_, _ = runGit(ctx, dir, "", "merge", "--abort") // restore clean tree on failure
+	}
+	return nil
+}
+
+func isUnmergedStatus(xy string) bool {
+	switch xy {
+	case "DD", "AU", "UD", "UA", "DU", "AA", "UU":
+		return true
+	}
+	return false
+}
+
+func resolveOneConflict(ctx context.Context, dir, xy, path string, choice ConflictChoice) error {
+	switch choice {
+	case ConflictKeepLocal:
+		if xy == "DU" || xy == "DD" || xy == "UA" {
+			_, err := runGit(ctx, dir, "", "rm", "-f", "--", path)
+			return err
 		}
+		if _, err := runGit(ctx, dir, "", "checkout", "--ours", "--", path); err != nil {
+			return err
+		}
+		_, err := runGit(ctx, dir, "", "add", "--", path)
+		return err
+	case ConflictUseRemote:
+		if xy == "UD" || xy == "DD" || xy == "AU" {
+			_, err := runGit(ctx, dir, "", "rm", "-f", "--", path)
+			return err
+		}
+		if _, err := runGit(ctx, dir, "", "checkout", "--theirs", "--", path); err != nil {
+			return err
+		}
+		_, err := runGit(ctx, dir, "", "add", "--", path)
 		return err
 	}
 	return fmt.Errorf("unknown conflict choice %q", choice)
@@ -418,9 +531,9 @@ func gitPush(ctx context.Context, dir, localBranch, remoteRef, token string) err
 	return err
 }
 
-// runGit runs git isolated from global/system ~/.gitconfig (preventing SSH
-// insteadOf rewrites, GPG signing prompts, global hooks, and credential helper
-// leakage) and passes GitHub auth via GIT_CONFIG_* env vars when token is set.
+// runGit runs git while preserving system/global TLS and proxy config (needed
+// for Git for Windows schannel/CA bundles and corporate proxies), overriding
+// only hazardous settings via GIT_CONFIG_COUNT.
 func runGit(ctx context.Context, dir, token string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	subproc.HideWindow(cmd)
@@ -428,18 +541,27 @@ func runGit(ctx context.Context, dir, token string, args ...string) (string, err
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		return strings.HasPrefix(kv, "GIT_") || strings.HasPrefix(kv, "GCM_")
 	})
+	cfg := [][2]string{
+		{"commit.gpgsign", "false"},
+		{"core.hooksPath", ""},
+	}
+	if token != "" {
+		creds := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+		cfg = append(cfg,
+			[2]string{"credential.helper", ""},
+			[2]string{"http.https://github.com/.extraheader", ""},
+			[2]string{"http.https://github.com/.extraheader", "AUTHORIZATION: basic " + creds},
+		)
+	}
 	env = append(env,
 		"GIT_TERMINAL_PROMPT=0",
 		"GCM_INTERACTIVE=never",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(cfg)),
 	)
-	if token != "" {
-		creds := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	for i, kv := range cfg {
 		env = append(env,
-			"GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
-			"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic "+creds,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, kv[1]),
 		)
 	}
 	cmd.Env = env

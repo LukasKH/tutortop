@@ -72,7 +72,7 @@ type Sync struct {
 	Workspace    string    `json:"workspace,omitempty"`
 	State        string    `json:"state,omitempty"`
 	RepoURL      string    `json:"repoUrl,omitempty"`
-	LastSyncedAt time.Time `json:"lastSyncedAt,omitempty"`
+	LastSyncedAt time.Time `json:"lastSyncedAt,omitzero"`
 	Error        string    `json:"error,omitempty"`
 	Conflicts    []string  `json:"conflicts,omitempty"`
 	Deleted      bool      `json:"deleted,omitempty"`

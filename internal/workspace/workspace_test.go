@@ -1,6 +1,7 @@
 package workspace_test
 
 import (
+	"context"
 	"maps"
 	"os"
 	"os/exec"
@@ -395,5 +396,55 @@ func TestAttemptsSortedChronologically(t *testing.T) {
 	}
 	if attempts[0].Choice != 1 || attempts[1].Choice != 2 {
 		t.Errorf("Attempts order = [%d, %d], want chronological [1, 2]", attempts[0].Choice, attempts[1].Choice)
+	}
+}
+
+// SyncRemote skips mutating the working tree when canMutate returns false after
+// fetching remote commits, leaving remote changes unapplied until idle.
+func TestSyncRemoteCanMutateSkipsMerge(t *testing.T) {
+	if !workspace.GitAvailable() {
+		t.Skip("git not installed")
+	}
+	bare := filepath.Join(t.TempDir(), "remote.git")
+	if out, err := exec.Command("git", "init", "--bare", "-q", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %s (%v)", out, err)
+	}
+
+	ctx := context.Background()
+	storeA := &workspace.Store{Root: t.TempDir()}
+	wA, err := storeA.Create("Learn Go", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wA.SetOrigin(ctx, bare); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	storeB := &workspace.Store{Root: t.TempDir()}
+	wB, err := storeB.Clone(ctx, bare, wA.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// PC A pushes a new note while PC B has an agent busy (canMutate returns false).
+	if _, err := wA.SaveNotes("remote update"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := wB.SyncRemote(ctx, "", func() bool { return false })
+	if err != nil {
+		t.Fatalf("SyncRemote skipped err = %v", err)
+	}
+	if !res.Skipped || res.Pulled {
+		t.Errorf("SyncRemote = %+v, want Skipped=true Pulled=false", res)
+	}
+	if got := strings.TrimSpace(wB.ReadDoc("NOTES.md")); got != "" {
+		t.Errorf("NOTES.md was mutated despite canMutate=false: %q", got)
 	}
 }

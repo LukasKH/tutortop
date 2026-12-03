@@ -22,7 +22,10 @@ export function isSyncActive(account: Account | null): boolean {
 
 /** Loads the cached account, local statuses, and (when active) remote workspaces. */
 export async function loadSync(): Promise<Account> {
+  const myLoad = ++loadSeq;
+  const startedAt = ++eventClock;
   const account = await GitHubService.Account();
+  if (myLoad !== loadSeq) return account;
   if (!isSyncActive(account)) {
     update({ account, statuses: {}, remotes: [] });
     return account;
@@ -31,9 +34,22 @@ export async function loadSync(): Promise<Account> {
     GitHubService.Statuses().catch(() => store.statuses),
     GitHubService.RemoteWorkspaces().catch(() => store.remotes),
   ]);
+  if (myLoad !== loadSeq) return account;
+
+  // Preserve any workspace status events that arrived while loadSync was in flight.
+  const merged: Partial<Record<string, WorkspaceStatus>> = { ...(statuses ?? {}) };
+  for (const [wsId, seq] of workspaceEventSeq) {
+    if (seq > startedAt) {
+      if (store.statuses[wsId]) {
+        merged[wsId] = store.statuses[wsId];
+      } else {
+        delete merged[wsId];
+      }
+    }
+  }
   update({
     account,
-    statuses: statuses ?? {},
+    statuses: merged,
     remotes: remotes ?? [],
   });
   return account;
@@ -42,8 +58,9 @@ export async function loadSync(): Promise<Account> {
 /** Refreshes the list of remote workspaces not yet on this computer. */
 export async function refreshRemotes(): Promise<void> {
   if (!isSyncActive(store.account)) return;
+  const myLoad = loadSeq;
   const remotes = await GitHubService.RemoteWorkspaces().catch(() => null);
-  if (remotes !== null) {
+  if (remotes !== null && myLoad === loadSeq && isSyncActive(store.account)) {
     update({ ...store, remotes });
   }
 }
@@ -64,6 +81,7 @@ export function applySyncEvent(ev: Sync) {
     return;
   }
   const wsId = ev.workspace;
+  workspaceEventSeq.set(wsId, ++eventClock);
   if (ev.deleted) {
     const nextStatuses = { ...store.statuses };
     delete nextStatuses[wsId];
@@ -87,7 +105,19 @@ export function applySyncEvent(ev: Sync) {
   });
 }
 
+/** Resets module state between Vitest cases. */
+export function resetSyncStoreForTest() {
+  store = { account: null, statuses: {}, remotes: [] };
+  loadSeq = 0;
+  eventClock = 0;
+  workspaceEventSeq.clear();
+  listeners.forEach((l) => l());
+}
+
 let store: SyncStore = { account: null, statuses: {}, remotes: [] };
+let loadSeq = 0;
+let eventClock = 0;
+const workspaceEventSeq = new Map<string, number>();
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void) {

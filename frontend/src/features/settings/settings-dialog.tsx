@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Clipboard, Dialogs } from "@wailsio/runtime";
 import { AppEvents, CopilotService, SyncMode, errorText, useEvent, type DeviceCode, type Plan, type Setup } from "@/lib/api";
 import { checkEnvironment, useCheckingEnvironment, useEnvironment } from "@/lib/agents";
+import { useSync } from "@/lib/sync";
 import { updateNoticeLabel, useUpdate } from "@/lib/update";
 import { useTutor } from "@/features/settings/use-tutor";
 import { useSettings, type SettingsPage } from "@/features/settings/use-settings";
@@ -27,9 +28,12 @@ import { ArrowUpCircle, Cloud, GraduationCap, HardDrive, Sparkles } from "lucide
 export function SettingsDialog({ initialPage = "tutor", onClose }: { initialPage?: SettingsPage; onClose: () => void }) {
   const { settings, change } = useSettings();
   const checkingEnv = useCheckingEnvironment();
+  const { account: githubAccount } = useSync();
   const update = useUpdate();
   const [envError, setEnvError] = useState("");
   const hasUpdate = updateNoticeLabel(update) !== "";
+  const showSync = !githubAccount || githubAccount.configured || initialPage === "sync";
+  const pages = showSync ? PAGES : PAGES.filter((p) => p.id !== "sync");
 
   if (!settings) return null;
   return (
@@ -53,7 +57,7 @@ export function SettingsDialog({ initialPage = "tutor", onClose }: { initialPage
         {/* A sidebar of pages, or a row of tabs above the page in a narrow window. */}
         <Tabs defaultValue={initialPage} orientation="vertical" className="min-h-0 flex-1 sm:flex-row">
           <TabsList className="h-auto gap-1 overflow-x-auto px-3 py-2 sm:w-44 sm:flex-col sm:items-stretch sm:gap-0.5 sm:border-r sm:border-b-0 sm:px-2 sm:py-3">
-            {PAGES.map(({ id, label, Icon }) => (
+            {pages.map(({ id, label, Icon }) => (
               <TabsTrigger
                 key={id}
                 value={id}

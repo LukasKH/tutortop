@@ -101,7 +101,7 @@ func (s *Store) List() ([]Summary, error) {
 	}
 	out := []Summary{}
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		w, err := s.Open(e.Name())
@@ -570,10 +570,6 @@ func (w *Workspace) saveDoc(name, text, msg string) (bool, error) {
 // single path element that isn't "." or "..".
 func ValidName(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, `/\`)
-}
-
-func validName(s string) bool {
-	return ValidName(s)
 }
 
 // slugify turns a title into a file-name-safe slug for an id.

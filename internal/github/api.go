@@ -117,14 +117,7 @@ func (c *apiClient) ensureRepo(ctx context.Context, token, owner, wsID, title st
 	}
 	repo, err := doJSON[ghRepo](c, req)
 	if statusErr, ok := errors.AsType[*apiStatusError](err); ok && statusErr.Status == http.StatusUnprocessableEntity {
-		existing, getErr := c.getRepo(ctx, token, owner, repoName)
-		if getErr == nil {
-			if !existing.Private {
-				return ghRepo{}, fmt.Errorf("GitHub repository %s already exists and is public; Tutortop only syncs to private repositories", existing.FullName)
-			}
-			repo, err = existing, nil
-		}
-		// If getRepo failed (e.g. 404 because 422 was a bad description), keep the original 422 error.
+		repo, err = c.adoptExistingRepo(ctx, token, owner, repoName, err)
 	}
 	if err != nil {
 		return ghRepo{}, fmt.Errorf("creating GitHub repository %s: %w", repoName, err)
@@ -133,6 +126,21 @@ func (c *apiClient) ensureRepo(ctx context.Context, token, owner, wsID, title st
 		return repo, fmt.Errorf("tagging GitHub repository %s: %w", repo.FullName, err)
 	}
 	return repo, nil
+}
+
+func (c *apiClient) adoptExistingRepo(ctx context.Context, token, owner, repoName string, createErr error) (ghRepo, error) {
+	existing, getErr := c.getRepo(ctx, token, owner, repoName)
+	if getErr != nil {
+		// Keep the original 422 error when getRepo fails (e.g. 404 on invalid description).
+		return ghRepo{}, createErr
+	}
+	if !existing.Private {
+		return ghRepo{}, fmt.Errorf("GitHub repository %s already exists and is public; Tutortop only syncs to private repositories", existing.FullName)
+	}
+	if !slices.Contains(existing.Topics, workspaceTopic) {
+		return ghRepo{}, fmt.Errorf("GitHub repository %s already exists without the %s topic; rename or tag it before syncing", existing.FullName, workspaceTopic)
+	}
+	return existing, nil
 }
 
 func (c *apiClient) getRepo(ctx context.Context, token, owner, name string) (ghRepo, error) {
@@ -171,7 +179,7 @@ func (c *apiClient) listWorkspaceRepos(ctx context.Context, token string) ([]Rem
 			return nil, err
 		}
 		for _, r := range batch {
-			if !slices.Contains(r.Topics, workspaceTopic) {
+			if !r.Private || !slices.Contains(r.Topics, workspaceTopic) {
 				continue
 			}
 			wsID := strings.TrimPrefix(r.Name, repoPrefix)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -60,7 +61,7 @@ type WorkspaceStatus struct {
 	WorkspaceID  string    `json:"workspaceId"`
 	State        SyncState `json:"state"`
 	RepoURL      string    `json:"repoUrl,omitempty"`
-	LastSyncedAt time.Time `json:"lastSyncedAt,omitempty"`
+	LastSyncedAt time.Time `json:"lastSyncedAt,omitzero"`
 	Error        string    `json:"error,omitempty"`
 	Conflicts    []string  `json:"conflicts"`
 }
@@ -85,9 +86,11 @@ type Service struct {
 	mu           sync.Mutex
 	signIn       *oauth2.DeviceAuthResponse
 	cancelSignIn context.CancelFunc
+	signInGen    uint64
 	authExpired  bool
 	statuses     map[string]WorkspaceStatus
 	timers       map[string]*time.Timer
+	timerDue     map[string]time.Time
 	pendingBusy  map[string]bool
 	stopped      bool
 
@@ -115,6 +118,7 @@ func NewService(store *workspace.Store, settingsStore *settings.Store, configDir
 		shutdownTimeout: defaultShutdownTimeout,
 		statuses:        map[string]WorkspaceStatus{},
 		timers:          map[string]*time.Timer{},
+		timerDue:        map[string]time.Time{},
 		pendingBusy:     map[string]bool{},
 		runCtx:          runCtx,
 		stopRun:         stopRun,
@@ -129,7 +133,7 @@ func (s *Service) Account() (Account, error) {
 		GitInstalled: workspace.GitAvailable(),
 		Mode:         s.settings.Load().SyncMode,
 	}
-	rec, err := s.tokens.load()
+	rec, _, err := s.tokens.load()
 	if err != nil {
 		return acct, err
 	}
@@ -168,17 +172,22 @@ func (s *Service) FinishSignIn(ctx context.Context) (Account, error) {
 	pollCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
 	da := s.signIn
+	var myGen uint64
 	if da != nil {
 		if s.cancelSignIn != nil {
 			s.cancelSignIn()
 		}
+		s.signInGen++
+		myGen = s.signInGen
 		s.cancelSignIn = cancel
 	}
 	s.mu.Unlock()
 	defer func() {
 		cancel()
 		s.mu.Lock()
-		s.cancelSignIn = nil
+		if s.signInGen == myGen {
+			s.cancelSignIn = nil
+		}
 		s.mu.Unlock()
 	}()
 	if da == nil {
@@ -232,6 +241,7 @@ func (s *Service) SignOut() error {
 		t.Stop()
 		delete(s.timers, id)
 	}
+	clear(s.timerDue)
 	clear(s.pendingBusy)
 	clear(s.statuses)
 	s.mu.Unlock()
@@ -443,6 +453,12 @@ func (s *Service) DownloadWorkspace(ctx context.Context, repoFullName string) (s
 		s.noteAuthError(err)
 		return "", fmt.Errorf("reading %s from GitHub: %w", repoFullName, err)
 	}
+	if !repo.Private {
+		return "", fmt.Errorf("GitHub repository %s is public; Tutortop only downloads private workspace repositories", repo.FullName)
+	}
+	if !slices.Contains(repo.Topics, workspaceTopic) {
+		return "", fmt.Errorf("GitHub repository %s does not carry the %s topic", repo.FullName, workspaceTopic)
+	}
 	_ = s.deleted.remove(repo.FullName) // explicit download re-enables SyncAll
 	return s.cloneRemote(ctx, repo.toRemote(wsID), rec.Token)
 }
@@ -520,7 +536,8 @@ func (s *Service) linkAndSync(ctx context.Context, w *workspace.Workspace, rec t
 }
 
 func (s *Service) syncLinked(ctx context.Context, w *workspace.Workspace, token, hintURL string, policy busyPolicy) (WorkspaceStatus, error) {
-	repoURL := cmp.Or(repoHTMLURL(w.OriginURL(ctx)), hintURL, s.cachedRepoURL(w.ID))
+	prev, hadPrev := s.cachedStatus(w.ID)
+	repoURL := cmp.Or(repoHTMLURL(w.OriginURL(ctx)), hintURL, prev.RepoURL)
 	s.setStatus(normalizeStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateSyncing, RepoURL: repoURL}))
 
 	var canMutate func() bool
@@ -535,9 +552,13 @@ func (s *Service) syncLinked(ctx context.Context, w *workspace.Workspace, token,
 	}
 	if res.Skipped {
 		s.markPendingBusy(w.ID)
-		st := normalizeStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateSynced, RepoURL: repoURL})
-		s.setStatus(st)
-		return st, nil
+		restored := prev
+		if !hadPrev || prev.State == StateSyncing {
+			restored = WorkspaceStatus{WorkspaceID: w.ID, State: StateSynced, RepoURL: repoURL}
+		}
+		restored = normalizeStatus(restored)
+		s.setStatus(restored)
+		return restored, nil
 	}
 	if errors.Is(err, workspace.ErrConflict) {
 		st := normalizeStatus(WorkspaceStatus{
@@ -617,7 +638,7 @@ func (s *Service) localInventory(ctx context.Context) (ids, repos map[string]boo
 }
 
 func (s *Service) validateToken(ctx context.Context) {
-	rec, err := s.tokens.load()
+	rec, gen, err := s.tokens.load()
 	if err != nil || rec.Token == "" {
 		return
 	}
@@ -632,7 +653,7 @@ func (s *Service) validateToken(ctx context.Context) {
 	s.mu.Unlock()
 	if user != rec.User {
 		rec.User = user
-		_ = s.tokens.save(rec) // best effort; cached display name update
+		_ = s.tokens.saveIfGen(gen, rec) // best effort; skip if SignOut raced us
 	}
 	if wasExpired {
 		events.Emit(events.SyncChanged, events.Sync{})
@@ -640,7 +661,7 @@ func (s *Service) validateToken(ctx context.Context) {
 }
 
 func (s *Service) requireAuth(ctx context.Context) (tokenRecord, error) {
-	rec, err := s.tokens.load()
+	rec, gen, err := s.tokens.load()
 	if err != nil {
 		return tokenRecord{}, err
 	}
@@ -654,7 +675,7 @@ func (s *Service) requireAuth(ctx context.Context) (tokenRecord, error) {
 			return tokenRecord{}, err
 		}
 		rec.User = user
-		_ = s.tokens.save(rec) // best effort; username cache
+		_ = s.tokens.saveIfGen(gen, rec) // best effort; skip if SignOut raced us
 	}
 	return rec, nil
 }
@@ -672,10 +693,11 @@ func (s *Service) noteAuthError(err error) {
 	}
 }
 
-func (s *Service) cachedRepoURL(wsID string) string {
+func (s *Service) cachedStatus(wsID string) (WorkspaceStatus, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.statuses[wsID].RepoURL
+	st, ok := s.statuses[wsID]
+	return st, ok
 }
 
 func (s *Service) setStatus(st WorkspaceStatus) {

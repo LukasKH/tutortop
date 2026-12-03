@@ -24,7 +24,7 @@ func (s *Store) MigratePrivate() error {
 	}
 	var errs []error
 	for _, e := range entries {
-		if !e.IsDir() || !validName(e.Name()) {
+		if !e.IsDir() || !ValidName(e.Name()) {
 			continue
 		}
 		w, err := s.open(e.Name())
