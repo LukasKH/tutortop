@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.14](https://github.com/LukasKH/tutortop/compare/v0.2.13...v0.2.14) (2026-12-03)
+
+
+### Features
+
+* **github:** add optional GitHub workspace sync ([#54](https://github.com/LukasKH/tutortop/issues/54)) ([2d0e37f](https://github.com/LukasKH/tutortop/commit/2d0e37f7a370fae16be08d6393c7ee3e51eab4a9))
+* **workspace:** consolidate private files into .tutortop/private ([#52](https://github.com/LukasKH/tutortop/issues/52)) ([7cce2a3](https://github.com/LukasKH/tutortop/commit/7cce2a3be6bd6ae8b5c02df81f544280878ef68c))
+
 ## [0.2.13](https://github.com/LukasKH/tutortop/compare/v0.2.12...v0.2.13) (2026-12-01)
 
 
