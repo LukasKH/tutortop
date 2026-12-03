@@ -181,6 +181,18 @@ func (ag *Agents) State(wsID string) (busy map[string]bool, checks map[string]ev
 	return busy, checks, ag.seq
 }
 
+// IsBusy reports whether any tutor or writer thread is currently working in wsID.
+func (ag *Agents) IsBusy(wsID string) bool {
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	for _, ta := range ag.agents {
+		if ta.key.ws == wsID && ta.pending > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // EndWorkspace ends a workspace's agents and drops their MCP servers,
 // before it's deleted.
 func (ag *Agents) EndWorkspace(wsID string) {

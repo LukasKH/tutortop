@@ -36,6 +36,26 @@ type Prefs struct {
 	// at a time (internal/copilot). Off by default: it sends the file being
 	// edited to GitHub.
 	Copilot bool `yaml:"copilot,omitempty" json:"copilot"`
+	// SyncMode controls GitHub workspace syncing: local only (""), selected
+	// workspaces ("selected"), or all workspaces automatically ("all").
+	SyncMode SyncMode `yaml:"sync_mode,omitempty" json:"syncMode,omitempty"`
+}
+
+// SyncMode controls whether and which workspaces sync to GitHub.
+type SyncMode string
+
+const (
+	SyncOff      SyncMode = ""         // local only (default)
+	SyncSelected SyncMode = "selected" // sync only workspaces the learner opts into
+	SyncAll      SyncMode = "all"      // automatically sync every local and remote workspace
+)
+
+func (m SyncMode) valid() bool {
+	switch m {
+	case SyncOff, SyncSelected, SyncAll:
+		return true
+	}
+	return false
 }
 
 // binary is the CLI to run for an agent: the path set up for it, or its name.
@@ -84,6 +104,9 @@ func (s *Store) Load() Prefs {
 func (s *Store) Save(p Prefs) error {
 	if !knownProvider(p.Provider) {
 		return fmt.Errorf("unknown agent %q", p.Provider)
+	}
+	if !p.SyncMode.valid() {
+		return fmt.Errorf("unknown sync mode %q", p.SyncMode)
 	}
 	for id := range p.Models {
 		if !knownProvider(id) {
@@ -147,6 +170,9 @@ func load(b []byte) Prefs {
 		} else {
 			s.Agents[s.Provider] = a
 		}
+	}
+	if !s.SyncMode.valid() {
+		s.SyncMode = SyncOff
 	}
 	return s
 }

@@ -23,6 +23,7 @@ declare module "@wailsio/runtime" {
             "lsp:message": events$0.LSP;
             "questions:asked": events$0.Questions;
             "sandbox:changed": events$0.Sandbox;
+            "sync:changed": events$0.Sync;
             "task:published": events$0.Task;
             "thread:busy": events$0.Busy;
             "thread:working": events$0.Working;

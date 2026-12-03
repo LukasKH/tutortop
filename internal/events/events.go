@@ -28,6 +28,7 @@ const (
 	CopilotInstalled   Name[Install]      = "copilot:installed" // the Settings screen checks Copilot again
 	SandboxChanged     Name[Sandbox]      = "sandbox:changed"   // the frontend checks the environment again
 	UpdateChanged      Name[update.State] = "update:changed"
+	SyncChanged        Name[Sync]         = "sync:changed" // GitHub sync account or workspace status changed
 )
 
 // emitter is wired by main.go to Wails' event bus. Tests leave it unset.
@@ -63,6 +64,12 @@ type Install struct {
 
 // Sandbox tells that Docker Desktop started booting or finished doing so.
 type Sandbox struct{}
+
+// Sync tells that GitHub sync state changed for one workspace, or globally when
+// Workspace is empty.
+type Sync struct {
+	Workspace string `json:"workspace,omitempty"`
+}
 
 // Chat is a new or updated chat message.
 type Chat struct {

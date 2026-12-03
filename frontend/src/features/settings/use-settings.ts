@@ -1,7 +1,7 @@
 import { createContext, use } from "react";
 import type { Prefs } from "@/lib/api";
 
-export type SettingsPage = "tutor" | "autocomplete" | "storage" | "updates";
+export type SettingsPage = "tutor" | "autocomplete" | "storage" | "sync" | "updates";
 
 /**
  * The app-wide settings, or null while they load; change, which saves new

@@ -122,6 +122,14 @@ export interface SandboxCheck {
 }
 
 /**
+ * Sync tells that GitHub sync state changed for one workspace, or globally when
+ * Workspace is empty.
+ */
+export interface Sync {
+    "workspace"?: string;
+}
+
+/**
  * Task announces a newly published task.
  */
 export interface Task {

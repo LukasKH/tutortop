@@ -49,6 +49,11 @@ export const QuestionsAsked = "questions:asked";
 export const SandboxChanged = "sandbox:changed";
 
 /**
+ * Name of the custom event "sync:changed".
+ */
+export const SyncChanged = "sync:changed";
+
+/**
  * Name of the custom event "task:published".
  */
 export const TaskPublished = "task:published";

@@ -7,6 +7,7 @@
 //	lessons/0001-slug/{lesson.yaml,README.md}                               lessons, the theory before a task
 //	tasks/0001-slug/{task.yaml,README.md,starter/,tests/,work/}             tasks; work/ is the learner's code
 //	.tutortop/{workspace.json,attempts.jsonl,proposal.yaml,questions.json}  app state
+//	.tutortop/local.json                                                    machine-local agent provider and resume ids (gitignored)
 //	.tutortop/toolchains/<language>.yaml                                    languages the tutor set up (beyond the built-in ones)
 //	.tutortop/chat/<thread>.jsonl                                           one chat per thread, by its name (Thread)
 //	.tutortop/chat/<thread>/                                                pictures the learner attached in it
@@ -105,11 +106,15 @@ func (s *Store) Create(title, provider string) (*Workspace, error) {
 	if err := os.MkdirAll(filepath.Join(w.Dir, ".tutortop"), 0o755); err != nil {
 		return nil, err
 	}
-	w.Meta = Meta{Title: title, Provider: provider, CreatedAt: time.Now()}
+	w.Meta = Meta{Title: title, CreatedAt: time.Now()}
 	if err := w.saveMeta(); err != nil {
 		return nil, err
 	}
+	if err := w.saveLocal(localState{Provider: provider}); err != nil {
+		return nil, err
+	}
 	_ = os.WriteFile(filepath.Join(w.Dir, ".gitignore"), []byte(".tutortop/chat/\n"), 0o644)
+	_ = w.ensureGitAttributes()
 	w.git("init", "-q")
 	w.Commit("Create workspace")
 	return w, nil
@@ -190,18 +195,20 @@ type Meta struct {
 	Title string `json:"title"`
 	// Icon names the workspace's picture, one of Icons; "" until one is picked.
 	Icon string `json:"icon,omitempty"`
-	// Provider is the agent the resume ids belong to, an agent.Provider ID.
-	// The agent in use comes from the app settings.
-	Provider string `json:"provider"`
-	// ResumeIDs maps a chat thread to its conversation's id in the agent
-	// (agent.Session.ID), so each thread resumes its own conversation.
-	ResumeIDs map[string]string `json:"sessions,omitempty"`
 	// NextLesson and NextTask are monotonic counters so deleted lessons or
 	// tasks never have their IDs reused (avoiding stale quiz answers, hints
 	// and chat history).
 	NextLesson int       `json:"nextLesson,omitempty"`
 	NextTask   int       `json:"nextTask,omitempty"`
 	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// localState holds machine-local agent session ids in .tutortop/local.json.
+// Keeping them out of git lets workspaces sync across laptops without resume
+// failures or merge conflicts on workspace.json.
+type localState struct {
+	Provider  string            `json:"provider,omitempty"`
+	ResumeIDs map[string]string `json:"sessions,omitempty"`
 }
 
 type Workspace struct {
@@ -235,12 +242,12 @@ func (w *Workspace) WriterGen() uint64 {
 // tasks. It returns the resume ids by thread.
 func (w *Workspace) UseProvider(provider string) (map[string]string, error) {
 	var ids map[string]string
-	err := w.updateMeta(func(m *Meta) bool {
-		switched := m.Provider != provider
+	err := w.updateLocal(func(ls *localState) bool {
+		switched := ls.Provider != provider
 		if switched {
-			m.Provider, m.ResumeIDs = provider, nil
+			ls.Provider, ls.ResumeIDs = provider, nil
 		}
-		ids = maps.Clone(m.ResumeIDs)
+		ids = maps.Clone(ls.ResumeIDs)
 		return switched
 	})
 	return ids, err
@@ -249,14 +256,14 @@ func (w *Workspace) UseProvider(provider string) (map[string]string, error) {
 // SetResumeID records the id a thread's conversation resumes from. An id
 // from an agent the workspace has since switched away from is dropped.
 func (w *Workspace) SetResumeID(provider, thread, id string) error {
-	return w.updateMeta(func(m *Meta) bool {
-		if m.Provider != provider || m.ResumeIDs[thread] == id {
+	return w.updateLocal(func(ls *localState) bool {
+		if ls.Provider != provider || ls.ResumeIDs[thread] == id {
 			return false
 		}
-		if m.ResumeIDs == nil {
-			m.ResumeIDs = map[string]string{}
+		if ls.ResumeIDs == nil {
+			ls.ResumeIDs = map[string]string{}
 		}
-		m.ResumeIDs[thread] = id
+		ls.ResumeIDs[thread] = id
 		return true
 	})
 }
@@ -305,6 +312,24 @@ func (w *Workspace) Commit(msg string) {
 	w.commit(msg)
 }
 
+// EnsureSyncFiles writes the gitignore and gitattributes rules needed for
+// clean cross-machine sync, and moves any legacy sessions out of tracked
+// workspace.json into gitignored .tutortop/local.json.
+func (w *Workspace) EnsureSyncFiles() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.ensureLocalGitignore(); err != nil {
+		return err
+	}
+	if err := w.ensurePrivateGitignore(); err != nil {
+		return err
+	}
+	if err := w.ensureGitAttributes(); err != nil {
+		return err
+	}
+	return w.migrateLegacyLocal()
+}
+
 // path is a file in the public workspace.
 func (w *Workspace) path(parts ...string) string {
 	return filepath.Join(append([]string{w.Dir}, parts...)...)
@@ -315,23 +340,93 @@ func (w *Workspace) private(parts ...string) string {
 	return w.path(append([]string{".tutortop", "private"}, parts...)...)
 }
 
-// privateGitignore keeps per-run check output out of git so it doesn't churn
-// history or conflict when syncing across machines.
-const privateGitignore = "tasks/*/last_run.json\n"
+const (
+	// localGitignore keeps machine-local agent sessions out of git.
+	localGitignore = "local.json\n"
+	// privateGitignore keeps per-run check output out of git so it doesn't
+	// churn history or conflict when syncing across machines.
+	privateGitignore = "tasks/*/last_run.json\n"
+	// gitAttributes lets git merge append-only progress logs from two machines
+	// without conflict markers.
+	gitAttributes = ".tutortop/attempts.jsonl merge=union\n"
+)
+
+func (w *Workspace) ensureLocalGitignore() error {
+	return ensureFileContent(w.path(".tutortop", ".gitignore"), localGitignore)
+}
 
 // ensurePrivateGitignore writes .tutortop/private/.gitignore atomically
 // whenever the private directory exists. Caller holds w.mu.
 func (w *Workspace) ensurePrivateGitignore() error {
-	p := w.private(".gitignore")
-	if b, err := os.ReadFile(p); err == nil && string(b) == privateGitignore {
-		return nil
-	}
 	if _, err := os.Stat(w.private()); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	return atomicfile.Write(p, []byte(privateGitignore))
+	return ensureFileContent(w.private(".gitignore"), privateGitignore)
+}
+
+func (w *Workspace) ensureGitAttributes() error {
+	return ensureFileContent(w.path(".gitattributes"), gitAttributes)
+}
+
+func ensureFileContent(path, want string) error {
+	if b, err := os.ReadFile(path); err == nil && string(b) == want {
+		return nil
+	}
+	return atomicfile.Write(path, []byte(want))
+}
+
+// loadLocal reads machine-local provider and resume ids from .tutortop/local.json,
+// falling back to legacy fields in workspace.json for older workspaces. Caller
+// holds w.mu.
+func (w *Workspace) loadLocal() localState {
+	ls, err := readJSON[localState](w.path(".tutortop", "local.json"))
+	if err == nil {
+		return ls
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return localState{}
+	}
+	legacy, _ := readJSON[localState](w.path(".tutortop", "workspace.json"))
+	return legacy
+}
+
+func (w *Workspace) saveLocal(ls localState) error {
+	if err := w.ensureLocalGitignore(); err != nil {
+		return err
+	}
+	return writeJSON(w.path(".tutortop", "local.json"), ls)
+}
+
+func (w *Workspace) updateLocal(change func(ls *localState) bool) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ls := w.loadLocal()
+	if !change(&ls) {
+		return nil
+	}
+	return w.saveLocal(ls)
+}
+
+// migrateLegacyLocal moves provider/sessions from an older workspace.json into
+// .tutortop/local.json and rewrites workspace.json without them. Caller holds w.mu.
+func (w *Workspace) migrateLegacyLocal() error {
+	legacy, err := readJSON[localState](w.path(".tutortop", "workspace.json"))
+	if err != nil || (legacy.Provider == "" && len(legacy.ResumeIDs) == 0) {
+		return nil
+	}
+	if _, err := os.Stat(w.path(".tutortop", "local.json")); errors.Is(err, os.ErrNotExist) {
+		if err := w.saveLocal(legacy); err != nil {
+			return err
+		}
+	}
+	meta, err := readJSON[Meta](w.path(".tutortop", "workspace.json"))
+	if err != nil {
+		return err
+	}
+	w.Meta = meta
+	return w.saveMeta()
 }
 
 func (w *Workspace) saveMeta() error {
@@ -357,6 +452,9 @@ func (w *Workspace) updateMeta(change func(m *Meta) bool) error {
 
 // commit is Commit for callers that already hold w.mu.
 func (w *Workspace) commit(msg string) {
+	if err := w.ensureLocalGitignore(); err != nil {
+		return
+	}
 	if err := w.ensurePrivateGitignore(); err != nil {
 		return // don't risk staging last_run.json without its ignore rule
 	}

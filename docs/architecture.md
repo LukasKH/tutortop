@@ -12,6 +12,7 @@ Tutortop is a Go program with a React frontend, shipped as one desktop app by [W
    |-- internal/mcp             MCP server on 127.0.0.1, the tools the agent works through
    |-- internal/editor          the editor's language servers (Editor service)
    |-- internal/copilot         optional GitHub Copilot suggestions (Copilot service)
+   |-- internal/github          optional GitHub workspace sync (GitHub service)
    |-- internal/settings        settings.yaml (Settings service)
    |-- internal/sandbox         Docker/Podman sandbox: checks, quality gate, language servers
    |-- internal/workspace       files on disk, one git repo per topic
@@ -28,7 +29,8 @@ Each package is named after the part of the app it represents, so a name says wh
 - `internal/agent` starts the Claude Code, Codex or Antigravity CLI, streams its output as text and tool events, and decides which tool calls to allow. The agent may change files in the workspace, except under `tasks/`, `.tutortop/`, and the git and agent settings, and may not run commands. [Adding an agent](agents.md) describes its contract.
 - `internal/mcp` serves the MCP tools agents change the app's state through, one server per thread, and checks the links they cite. It doesn't import the agents: it shows sandbox checks through `mcp.Checks`, which `threads.Agents` implements.
 - `internal/editor` serves the editor's language servers (`editor.Service`) and relays their messages.
-- `internal/copilot` installs GitHub's Copilot language server, signs in to GitHub and serves the editor its suggestions (`copilot.Service`). It's the only part besides the agents' CLIs that sends anything off the computer, and only once the learner turns it on.
+- `internal/copilot` installs GitHub's Copilot language server, signs in to GitHub and serves the editor its suggestions (`copilot.Service`).
+- `internal/github` handles optional GitHub workspace sync (`github.Service`): OAuth Device Flow sign-in, private `tutortop-<id>` repository creation and discovery, automatic background push/pull, conflict resolution, and a bounded shutdown flush (`ServiceShutdown`). Together with `internal/copilot` and the agents' CLIs, these are the only parts that send anything off the computer, and only once the learner turns them on.
 - `internal/settings` keeps the app-wide settings in `settings.yaml` (`settings.Store`) and serves the Settings screen (`settings.Service`).
 - `internal/sandbox` runs tests in a Docker or Podman container built for the task's toolchain. It also runs the quality gate for new tasks and the language servers' processes.
 - `internal/workspace` stores one topic as plain files and a git repo in `~/Tutortop/<id>`, with app-managed files (hidden tests, quiz answers) under `.tutortop/private/`. It knows nothing about agents or Wails.
@@ -55,6 +57,7 @@ The backend is a set of [Wails services](https://v3.wails.io/features/bindings/s
 | `SettingsService` | `settings.Service` (`internal/settings/service.go`) | `Load`, `Save`, `Models`, `Environment` | |
 | `EditorService` | `editor.Service` (`internal/editor/editor.go`) | `StartLanguageServer`, `SendLanguageServer`, `StopLanguageServer` | stopping the language servers as the app quits (`ServiceShutdown`) |
 | `CopilotService` | `copilot.Service` (`internal/copilot/copilot.go`) | `Setup`, `Install`, `SignIn`, `FinishSignIn`, `SignOut`, `Complete`, `Shown`, `Accepted`, `Focus`, `CloseFiles` | stopping Copilot's language server as the app quits (`ServiceShutdown`) |
+| `GitHubService` | `github.Service` (`internal/github/service.go`) | `Account`, `SignIn`, `FinishSignIn`, `SignOut`, `WorkspaceStatus`, `Statuses`, `LinkWorkspace`, `UnlinkWorkspace`, `SyncWorkspace`, `SyncAll`, `RemoteWorkspaces`, `DownloadWorkspace`, `ResolveConflict`, `NotifyOpen` | background sync loop and flushing uncommitted progress on quit (`ServiceShutdown`) |
 
 `app.New` reads the settings, opens the workspaces folder, starts the MCP server (`mcp.Start`) and the thread agents (`threads.NewAgents`), and hands them to `newServices`. That builds the rest of the pieces several services share once (`threads.Writers`, `editor.Servers`) and passes each service the ones it uses. When one area sets off another, the service gets the narrow piece, not the other service: `RunTests`, the learner's feedback and the workspace calls message the plan's tutor through `threads.Agents.Send`, and keep objectives written through `threads.Writers`. Tests build the services the same way, with thread agents on a fake CLI (`newTestAppWith` in `internal/app/app_test.go`). `main.go` registers them in order, wires Wails' event bus and browser, starts the startup warm-up (`Services.Start`), and lets Wails shut them down in reverse order; none depends on another's.
 
@@ -87,6 +90,7 @@ All events live in `internal/events`, apart from the services: a service, a thre
 | `workspace:changed` | `events.Workspace` | anything else in the workspace changed; the frontend reloads it |
 | `curriculum:proposed` | `events.Workspace` | the tutor proposed a curriculum |
 | `lsp:message` | `events.LSP` | a language server sent a message, or stopped |
+| `sync:changed` | `events.Sync` | GitHub account or a workspace's sync state changed |
 
 Go code sends with `events.Emit(name, payload)`. Because the name's type carries the payload type, `events.Emit(events.ChatMessage, events.Busy{...})` doesn't compile. `main.go` wires `events.SetEmitter` to Wails; tests leave it unset and `Emit` does nothing, so tests check what changed through the services' methods.
 

@@ -1,12 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Clipboard, Dialogs } from "@wailsio/runtime";
-import { AppEvents, CopilotService, errorText, useEvent, type DeviceCode, type Plan, type Setup } from "@/lib/api";
+import { AppEvents, CopilotService, SyncMode, errorText, useEvent, type DeviceCode, type Plan, type Setup } from "@/lib/api";
 import { checkEnvironment, useCheckingEnvironment, useEnvironment } from "@/lib/agents";
 import { updateNoticeLabel, useUpdate } from "@/lib/update";
 import { useTutor } from "@/features/settings/use-tutor";
 import { useSettings, type SettingsPage } from "@/features/settings/use-settings";
 import { TutorNote, TutorPicker } from "@/features/settings/tutor-picker";
 import { AgentsSetting } from "@/features/settings/agents-setting";
+import { SyncSetting } from "@/features/settings/sync-setting";
 import { UpdatesSetting } from "@/features/settings/updates-setting";
 import { AgentIcon } from "@/components/agent-icon";
 import { ErrorText } from "@/components/error-text";
@@ -16,7 +17,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ArrowUpCircle, GraduationCap, HardDrive, Sparkles } from "lucide-react";
+import { ArrowUpCircle, Cloud, GraduationCap, HardDrive, Sparkles } from "lucide-react";
 
 /**
  * App settings in a modal, one page at a time from the sidebar: the tutor and
@@ -104,6 +105,10 @@ export function SettingsDialog({ initialPage = "tutor", onClose }: { initialPage
             <WorkspacesFolder folder={settings.workspacesFolder ?? ""} onChange={(f) => change({ ...settings, workspacesFolder: f })} />
           </TabsContent>
 
+          <TabsContent value="sync" className={PAGE}>
+            <SyncSetting mode={settings.syncMode ?? SyncMode.SyncOff} onChangeMode={(syncMode) => change({ ...settings, syncMode })} />
+          </TabsContent>
+
           <TabsContent value="updates" className={PAGE}>
             <UpdatesSetting />
           </TabsContent>
@@ -118,6 +123,7 @@ const PAGES: { id: SettingsPage; label: string; Icon: typeof GraduationCap }[] =
   { id: "tutor", label: "Tutor", Icon: GraduationCap },
   { id: "autocomplete", label: "Autocomplete", Icon: Sparkles },
   { id: "storage", label: "Storage", Icon: HardDrive },
+  { id: "sync", label: "GitHub Sync", Icon: Cloud },
   { id: "updates", label: "Updates", Icon: ArrowUpCircle },
 ];
 

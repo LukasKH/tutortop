@@ -3,7 +3,9 @@ package workspace_test
 import (
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/LukasKH/tutortop/internal/sandbox"
@@ -286,5 +288,62 @@ func TestListSummaryNextFollowsPlanOrder(t *testing.T) {
 	record(t, w, workspace.Attempt{TaskID: ta.ID, Kind: workspace.AttemptSubmit, Status: sandbox.StatusPassed})
 	if got := next(); got != "" {
 		t.Errorf("Next with all objectives passed = %q, want empty", got)
+	}
+}
+
+// Machine-local agent session state lives in gitignored .tutortop/local.json,
+// .gitattributes configures union merge for attempts.jsonl, and EnsureSyncFiles
+// migrates legacy provider/sessions fields out of tracked workspace.json.
+func TestSyncFilesKeepLocalStateOutOfGit(t *testing.T) {
+	w := newWorkspace(t)
+	if err := w.SetResumeID("claude", workspace.PlanThread.String(), "sess-123"); err != nil {
+		t.Fatal(err)
+	}
+	w.Commit("After resume id")
+
+	attrs, err := os.ReadFile(filepath.Join(w.Dir, ".gitattributes"))
+	if err != nil {
+		t.Fatalf("read .gitattributes: %v", err)
+	}
+	if !strings.Contains(string(attrs), ".tutortop/attempts.jsonl merge=union") {
+		t.Errorf(".gitattributes = %q, want union merge rule", attrs)
+	}
+
+	if _, err := exec.LookPath("git"); err == nil {
+		cmd := exec.Command("git", "ls-files", ".tutortop/local.json")
+		cmd.Dir = w.Dir
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git ls-files: %v", err)
+		}
+		if strings.TrimSpace(string(out)) != "" {
+			t.Errorf(".tutortop/local.json should be gitignored, got tracked: %q", out)
+		}
+	}
+
+	// Simulate an older workspace that still has provider + sessions in workspace.json
+	// and no .tutortop/local.json or .gitattributes yet.
+	_ = os.Remove(filepath.Join(w.Dir, ".tutortop", "local.json"))
+	_ = os.Remove(filepath.Join(w.Dir, ".gitattributes"))
+	legacyJSON := `{"id":"` + w.ID + `","title":"Test","created":"2026-01-01T00:00:00Z","provider":"codex","sessions":{"plan":"legacy-id"}}`
+	if err := os.WriteFile(filepath.Join(w.Dir, ".tutortop", "workspace.json"), []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.EnsureSyncFiles(); err != nil {
+		t.Fatalf("EnsureSyncFiles: %v", err)
+	}
+	got, err := w.UseProvider("codex")
+	if err != nil {
+		t.Fatalf("UseProvider after migration: %v", err)
+	}
+	if got[workspace.PlanThread.String()] != "legacy-id" {
+		t.Errorf("migrated sessions = %v, want plan=legacy-id", got)
+	}
+	wsBytes, err := os.ReadFile(filepath.Join(w.Dir, ".tutortop", "workspace.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wsBytes), "legacy-id") || strings.Contains(string(wsBytes), `"sessions"`) {
+		t.Errorf("workspace.json still holds legacy session fields: %s", wsBytes)
 	}
 }

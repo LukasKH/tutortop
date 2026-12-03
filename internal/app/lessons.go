@@ -5,6 +5,7 @@ import (
 
 	"github.com/LukasKH/tutortop/internal/agent/threads"
 	"github.com/LukasKH/tutortop/internal/events"
+	"github.com/LukasKH/tutortop/internal/github"
 	"github.com/LukasKH/tutortop/internal/workspace"
 )
 
@@ -13,10 +14,11 @@ type LessonService struct {
 	store   *workspace.Store
 	agents  *threads.Agents  // tells the plan's tutor the learner's feedback
 	writers *threads.Writers // regenerates unsolved work after feedback when asked
+	sync    *github.Service
 }
 
-func newLessonService(store *workspace.Store, agents *threads.Agents, writers *threads.Writers) *LessonService {
-	return &LessonService{store: store, agents: agents, writers: writers}
+func newLessonService(store *workspace.Store, agents *threads.Agents, writers *threads.Writers, gh *github.Service) *LessonService {
+	return &LessonService{store: store, agents: agents, writers: writers, sync: gh}
 }
 
 func (s *LessonService) Lesson(wsID, lessonID string) (workspace.LessonDetail, error) {
@@ -39,6 +41,7 @@ func (s *LessonService) AnswerQuiz(wsID, lessonID string, question, choice int) 
 		return r, err
 	}
 	events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: wsID})
+	s.sync.NotifyMilestone(wsID)
 	return r, nil
 }
 

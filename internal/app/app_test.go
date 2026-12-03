@@ -69,7 +69,7 @@ func newTestAppWith(t testing.TB, dirs appDirs, cli threads.CLI) *testApp {
 	}
 	agents := threads.NewAgents(settingsStore, tools, cli)
 	a := &testApp{
-		Services: newServices(store, settingsStore, runner, agents, nil),
+		Services: newServices(store, settingsStore, filepath.Dir(dirs.settings), runner, agents, nil),
 		store:    store,
 		runner:   runner,
 		agents:   agents,

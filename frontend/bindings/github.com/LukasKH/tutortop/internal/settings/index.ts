@@ -6,6 +6,10 @@ export {
     Service
 };
 
+export {
+    SyncMode
+} from "./models.js";
+
 export type {
     AgentSetup,
     Environment,

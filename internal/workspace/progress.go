@@ -271,7 +271,7 @@ func (w *Workspace) claimLessonNumber(lessons []LessonInfo) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	n := max(meta.NextLesson, w.minNextLesson(lessons, meta))
+	n := max(meta.NextLesson, w.minNextLesson(lessons, w.loadLocal()))
 	meta.NextLesson = n + 1
 	w.Meta = meta
 	return n, w.saveMeta()
@@ -284,7 +284,7 @@ func (w *Workspace) claimTaskNumber(tasks []TaskInfo) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	n := max(meta.NextTask, w.minNextTask(tasks, meta))
+	n := max(meta.NextTask, w.minNextTask(tasks, w.loadLocal()))
 	meta.NextTask = n + 1
 	w.Meta = meta
 	return n, w.saveMeta()
@@ -295,19 +295,35 @@ func (w *Workspace) bumpCountersAndForgetThreads(allLessons []LessonInfo, allTas
 	if err != nil {
 		return err
 	}
-	meta.NextLesson = max(meta.NextLesson, w.minNextLesson(allLessons, meta))
-	meta.NextTask = max(meta.NextTask, w.minNextTask(allTasks, meta))
+	ls := w.loadLocal()
+	meta.NextLesson = max(meta.NextLesson, w.minNextLesson(allLessons, ls))
+	meta.NextTask = max(meta.NextTask, w.minNextTask(allTasks, ls))
+	w.Meta = meta
+	if err := w.saveMeta(); err != nil {
+		return err
+	}
+	changed := false
 	for _, l := range rmLessons {
-		delete(meta.ResumeIDs, LessonThread(l.ID).String())
+		key := LessonThread(l.ID).String()
+		if _, ok := ls.ResumeIDs[key]; ok {
+			delete(ls.ResumeIDs, key)
+			changed = true
+		}
 	}
 	for _, t := range rmTasks {
-		delete(meta.ResumeIDs, TaskThread(t.ID).String())
+		key := TaskThread(t.ID).String()
+		if _, ok := ls.ResumeIDs[key]; ok {
+			delete(ls.ResumeIDs, key)
+			changed = true
+		}
 	}
-	w.Meta = meta
-	return w.saveMeta()
+	if !changed {
+		return nil
+	}
+	return w.saveLocal(ls)
 }
 
-func (w *Workspace) minNextLesson(lessons []LessonInfo, meta Meta) int {
+func (w *Workspace) minNextLesson(lessons []LessonInfo, ls localState) int {
 	ids := make([]string, 0, len(lessons))
 	for _, l := range lessons {
 		ids = append(ids, l.ID)
@@ -318,7 +334,7 @@ func (w *Workspace) minNextLesson(lessons []LessonInfo, meta Meta) int {
 			ids = append(ids, a.LessonID)
 		}
 	}
-	for thread := range meta.ResumeIDs {
+	for thread := range ls.ResumeIDs {
 		if id, ok := strings.CutPrefix(thread, "lesson-"); ok {
 			ids = append(ids, id)
 		}
@@ -326,7 +342,7 @@ func (w *Workspace) minNextLesson(lessons []LessonInfo, meta Meta) int {
 	return nextNumber(ids)
 }
 
-func (w *Workspace) minNextTask(tasks []TaskInfo, meta Meta) int {
+func (w *Workspace) minNextTask(tasks []TaskInfo, ls localState) int {
 	ids := make([]string, 0, len(tasks))
 	for _, t := range tasks {
 		ids = append(ids, t.ID)
@@ -337,7 +353,7 @@ func (w *Workspace) minNextTask(tasks []TaskInfo, meta Meta) int {
 			ids = append(ids, a.TaskID)
 		}
 	}
-	for thread := range meta.ResumeIDs {
+	for thread := range ls.ResumeIDs {
 		if t, err := ParseThread(thread); err == nil && t.Kind == TaskKind {
 			ids = append(ids, t.ID)
 		}

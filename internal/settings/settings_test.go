@@ -56,3 +56,27 @@ func TestLoadClearsOffOnActiveProvider(t *testing.T) {
 		t.Errorf("Save after load = %v, want nil", err)
 	}
 }
+
+func TestSaveSyncMode(t *testing.T) {
+	store := NewStore(filepath.Join(t.TempDir(), "settings.yaml"))
+	for _, tc := range []struct {
+		mode SyncMode
+		ok   bool
+	}{
+		{SyncOff, true},
+		{SyncSelected, true},
+		{SyncAll, true},
+		{SyncMode("bogus"), false},
+	} {
+		err := store.Save(Prefs{Provider: "claude", SyncMode: tc.mode})
+		if (err == nil) != tc.ok {
+			t.Errorf("Save(SyncMode=%q) = %v, want ok=%v", tc.mode, err, tc.ok)
+		}
+		if tc.ok && store.Load().SyncMode != tc.mode {
+			t.Errorf("Load().SyncMode = %q, want %q", store.Load().SyncMode, tc.mode)
+		}
+	}
+	if got := load([]byte("agent: claude\nsyncMode: unknown\n")); got.SyncMode != SyncOff {
+		t.Errorf("unknown syncMode loaded as %q, want SyncOff", got.SyncMode)
+	}
+}

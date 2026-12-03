@@ -10,9 +10,11 @@ import (
 	"github.com/LukasKH/tutortop/internal/copilot"
 	"github.com/LukasKH/tutortop/internal/editor"
 	"github.com/LukasKH/tutortop/internal/events"
+	"github.com/LukasKH/tutortop/internal/github"
 	"github.com/LukasKH/tutortop/internal/shellpath"
 	"github.com/LukasKH/tutortop/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	wailsevents "github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
@@ -25,6 +27,7 @@ var (
 	_ application.ServiceShutdown = (*threads.ChatService)(nil)
 	_ application.ServiceShutdown = (*editor.Service)(nil)
 	_ application.ServiceShutdown = (*copilot.Service)(nil)
+	_ application.ServiceShutdown = (*github.Service)(nil)
 	_ application.ServiceShutdown = (*update.Service)(nil)
 )
 
@@ -57,6 +60,7 @@ func main() {
 			application.NewService(services.Chat),
 			application.NewService(services.Editor),
 			application.NewService(services.Copilot),
+			application.NewService(services.GitHub),
 		},
 		Assets: application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
 		Mac:    application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
@@ -64,7 +68,15 @@ func main() {
 		// while the first time a sandbox image is pulled.
 		Server: application.ServerOptions{ReadTimeout: 5 * time.Minute, WriteTimeout: 5 * time.Minute},
 	})
-	events.SetEmitter(func(name string, data any) { wails.Event.Emit(name, data) })
+	events.SetEmitter(func(name string, data any) {
+		wails.Event.Emit(name, data)
+		switch ev := data.(type) {
+		case events.Task:
+			services.GitHub.NotifyMilestone(ev.Workspace)
+		case events.Lesson:
+			services.GitHub.NotifyMilestone(ev.Workspace)
+		}
+	})
 
 	// Wired after application.New so Support reflects whether Wails' updater
 	// initialized cleanly, and internal/app stays independent of Wails.
@@ -76,7 +88,7 @@ func main() {
 	update.Start(updates)
 	services.Start()
 
-	wails.Window.NewWithOptions(application.WebviewWindowOptions{
+	win := wails.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "Tutortop",
 		Width:            1440,
 		Height:           900,
@@ -102,6 +114,10 @@ func main() {
 			},
 		},
 	})
+	win.RegisterHook(wailsevents.Common.WindowClosing, func(_ *application.WindowEvent) {
+		// Hide immediately so shutdown GitHub sync finishes silently in the background.
+		win.Hide()
+	})
 
 	if err := wails.Run(); err != nil {
 		log.Fatal(err)
@@ -125,6 +141,7 @@ func registerEvents() {
 	application.RegisterEvent[events.Install](string(events.CopilotInstalled))
 	application.RegisterEvent[events.Sandbox](string(events.SandboxChanged))
 	application.RegisterEvent[update.State](string(events.UpdateChanged))
+	application.RegisterEvent[events.Sync](string(events.SyncChanged))
 }
 
 // wailsBrowser opens URLs through Wails so internal/copilot stays free of it.
