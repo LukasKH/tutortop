@@ -457,21 +457,26 @@ func (w *Workspace) nextTask() string {
 	p := w.Progress()
 	for _, m := range cur.Modules {
 		for _, o := range m.Objectives {
-			if p.Objectives[o.ID].Status == ObjectivePassed {
-				continue
+			if p.Objectives[o.ID].Status != ObjectivePassed {
+				return nextStep(o, tasks, lessons)
 			}
-			for i := len(tasks) - 1; i >= 0; i-- {
-				if tasks[i].Objective == o.ID && !tasks[i].Passed {
-					return tasks[i].Title
-				}
-			}
-			for _, l := range lessons {
-				if l.Objective == o.ID {
-					return l.Title
-				}
-			}
-			return cmp.Or(o.Name, o.Title)
 		}
 	}
 	return ""
+}
+
+// nextStep names what's next for objective o: its newest unsolved task's
+// title, else its lesson's title, else the objective's name or title.
+func nextStep(o Objective, tasks []TaskStatus, lessons []LessonInfo) string {
+	for i := len(tasks) - 1; i >= 0; i-- {
+		if tasks[i].Objective == o.ID && !tasks[i].Passed {
+			return tasks[i].Title
+		}
+	}
+	for _, l := range lessons {
+		if l.Objective == o.ID {
+			return l.Title
+		}
+	}
+	return cmp.Or(o.Name, o.Title)
 }

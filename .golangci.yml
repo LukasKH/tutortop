@@ -22,9 +22,12 @@ linters:
     # STYLEGUIDE.md, "Function Grouping and Ordering".
     - funcorder
 
-  # gocognit (min-complexity 30) and nestif (min-complexity 5) keep their
-  # defaults.
+  # nestif keeps its default (min-complexity 5).
   settings:
+    gocognit:
+      # Down from the default 30, which flagged nothing here. Only functions
+      # above 20 are reported.
+      min-complexity: 20
     exhaustive:
       # A default: doesn't count as covering the missing cases. It would also
       # swallow any constant added later, so the switches that must decide
@@ -86,6 +89,13 @@ linters:
         - name: early-return
         - name: indent-error-flow
         - name: superfluous-else
+
+  exclusions:
+    rules:
+      # gocognit counts t.Run closures toward their test, so a table test
+      # with simple cases still scores high.
+      - path: _test\.go
+        linters: [gocognit]
 
 formatters:
   enable:
