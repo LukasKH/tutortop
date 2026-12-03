@@ -6,12 +6,14 @@ import * as app from "@bindings/github.com/LukasKH/tutortop/internal/app";
 import * as threads from "@bindings/github.com/LukasKH/tutortop/internal/agent/threads";
 import * as settings from "@bindings/github.com/LukasKH/tutortop/internal/settings";
 import * as copilot from "@bindings/github.com/LukasKH/tutortop/internal/copilot";
+import * as github from "@bindings/github.com/LukasKH/tutortop/internal/github";
 import * as update from "@bindings/github.com/LukasKH/tutortop/internal/update";
 import type { Feedback, WorkspaceSnapshot } from "@bindings/github.com/LukasKH/tutortop/internal/app";
 import type { AgentSetup, Environment, Prefs, ProviderStatus } from "@bindings/github.com/LukasKH/tutortop/internal/settings";
 import type { Completion, DeviceCode, Plan, Setup, Suggestion } from "@bindings/github.com/LukasKH/tutortop/internal/copilot";
+import type { Account, DeviceCode as GitHubDeviceCode, RemoteWorkspace, WorkspaceStatus } from "@bindings/github.com/LukasKH/tutortop/internal/github";
 import type { State } from "@bindings/github.com/LukasKH/tutortop/internal/update";
-import type { SandboxCheck, Working } from "@bindings/github.com/LukasKH/tutortop/internal/events";
+import type { SandboxCheck, Sync, Working } from "@bindings/github.com/LukasKH/tutortop/internal/events";
 import type { Check, Limit, Model } from "@bindings/github.com/LukasKH/tutortop/internal/agent";
 import type {
   Activity,
@@ -33,12 +35,15 @@ import type { Result, TestResult } from "@bindings/github.com/LukasKH/tutortop/i
 
 // The backend's enums, compared against instead of their string values.
 export { FeedbackChip } from "@bindings/github.com/LukasKH/tutortop/internal/app";
-export { ChatMark, ChatRole, ChatStatus, ObjectiveStatus, TaskShape, TaskSize } from "@bindings/github.com/LukasKH/tutortop/internal/workspace";
+export { ChatMark, ChatRole, ChatStatus, ConflictChoice, ObjectiveStatus, TaskShape, TaskSize } from "@bindings/github.com/LukasKH/tutortop/internal/workspace";
 export { CheckKind } from "@bindings/github.com/LukasKH/tutortop/internal/events";
+export { SyncState } from "@bindings/github.com/LukasKH/tutortop/internal/github";
 export { Status } from "@bindings/github.com/LukasKH/tutortop/internal/sandbox";
+export { SyncMode } from "@bindings/github.com/LukasKH/tutortop/internal/settings";
 export { Phase } from "@bindings/github.com/LukasKH/tutortop/internal/update";
 
 export type {
+  Account,
   Activity,
   AgentSetup,
   ChatItem,
@@ -48,6 +53,7 @@ export type {
   DeviceCode,
   Environment,
   Feedback,
+  GitHubDeviceCode,
   LessonDetail,
   LessonStatus,
   Limit,
@@ -59,6 +65,7 @@ export type {
   Question,
   Questions,
   QuizResult,
+  RemoteWorkspace,
   Result,
   Prefs,
   SandboxCheck,
@@ -67,11 +74,13 @@ export type {
   State,
   Suggestion,
   Summary,
+  Sync,
   TaskDetail,
   TaskStatus,
   TestResult,
   Working,
   WorkspaceSnapshot,
+  WorkspaceStatus,
 };
 
 // The backend's services. Calls that only read, or are safe to repeat like
@@ -112,6 +121,14 @@ export const SettingsService = {
 export { Service as EditorService } from "@bindings/github.com/LukasKH/tutortop/internal/editor";
 
 export const CopilotService = { ...copilot.Service, Setup: patiently(copilot.Service.Setup) };
+
+export const GitHubService = {
+  ...github.Service,
+  Account: patiently(github.Service.Account),
+  Statuses: patiently(github.Service.Statuses),
+  WorkspaceStatus: patiently(github.Service.WorkspaceStatus),
+  RemoteWorkspaces: patiently(github.Service.RemoteWorkspaces),
+};
 
 export const UpdateService = { ...update.Service, Status: patiently(update.Service.Status) };
 

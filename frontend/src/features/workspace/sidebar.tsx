@@ -11,6 +11,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { TopicIcon } from "@/components/topic-icon";
 import { ProgressBar } from "@/components/progress-bar";
 import { UpdateNotice } from "@/components/update-notice";
+import { WorkspaceSyncControl } from "@/features/workspace/sync-button";
 import { useSettings } from "@/features/settings/use-settings";
 
 type Props = {
@@ -159,11 +160,14 @@ export function Sidebar(p: Props) {
           <PencilIcon size={14} className="flex-none text-muted-foreground" />
         </button>
       </div>
-      <div className="flex items-center justify-between border-t px-2.5 py-2">
+      <div className="flex items-center justify-between gap-1 border-t px-2.5 py-2">
         <IconButton label="Settings" onClick={() => openSettings()}>
           <SettingsIcon size={16} />
         </IconButton>
-        <UpdateNotice layout="sidebar" />
+        <div className="flex items-center gap-1">
+          <WorkspaceSyncControl wsId={ws.id} />
+          <UpdateNotice layout="sidebar" />
+        </div>
       </div>
     </aside>
   );

@@ -1,11 +1,24 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { cn } from "@/lib/utils";
 import { ActivityPanel } from "@/features/home/activity-panel";
-import { WorkspaceService, errorText, type Activity, type Environment, type Summary } from "@/lib/api";
+import {
+  AppEvents,
+  GitHubService,
+  SyncState,
+  WorkspaceService,
+  errorText,
+  useEvent,
+  type Activity,
+  type Environment,
+  type RemoteWorkspace,
+  type Summary,
+  type WorkspaceStatus,
+} from "@/lib/api";
+import { isSyncActive, refreshRemotes, useSync } from "@/lib/sync";
 import { hasAgent, needsSetup, useEnvironment } from "@/lib/agents";
 import { SetupDialog } from "@/features/home/setup-dialog";
 import { IDEAS, type Idea } from "@/features/home/ideas";
-import { SettingsIcon, TriangleAlertIcon } from "lucide-react";
+import { CloudDownloadIcon, CloudIcon, RefreshCwIcon, SettingsIcon, TriangleAlertIcon } from "lucide-react";
 import { Logo } from "@/components/logo";
 import { UpdateNotice } from "@/components/update-notice";
 import { TutorLine } from "@/features/settings/settings-dialog";
@@ -38,12 +51,32 @@ export function Home({ lastId, onOpen }: Props) {
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState<Draft>({ title: "", icon: "" });
   const [activity, setActivity] = useState<Activity | null>(null);
+  const { account, statuses, remotes } = useSync();
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [downloading, setDownloading] = useState("");
   const [error, setError] = useState("");
   const mainRef = useRef<HTMLElement>(null);
+  const initializedRef = useRef(false);
 
   const list = workspaces ?? [];
   // One workspace is in focus: the last one opened, else the first.
   const focusId = list.some((w) => w.id === lastId) ? lastId : list[0]?.id;
+
+  const loadWorkspaces = useCallback(() => {
+    WorkspaceService.ListWorkspaces()
+      .then((next) => {
+        const items = next ?? [];
+        setWorkspaces(items);
+        if (!initializedRef.current) {
+          initializedRef.current = true;
+          setCreating(items.length === 0);
+        }
+      })
+      .catch((e) => setError(errorText(e)));
+    WorkspaceService.Activity()
+      .then(setActivity)
+      .catch(() => {});
+  }, []);
 
   function startFrom(idea: Idea) {
     setDraft({ title: idea.title, icon: idea.icon });
@@ -52,16 +85,41 @@ export function Home({ lastId, onOpen }: Props) {
   }
 
   useEffect(() => {
-    WorkspaceService.ListWorkspaces()
-      .then((list) => {
-        setWorkspaces(list ?? []);
-        setCreating((list ?? []).length === 0);
-      })
-      .catch((e) => setError(errorText(e)));
-    WorkspaceService.Activity()
-      .then(setActivity)
-      .catch(() => {});
-  }, []);
+    loadWorkspaces();
+    refreshRemotes().catch(() => {});
+  }, [loadWorkspaces]);
+
+  useEvent(AppEvents.WorkspaceChanged, () => {
+    loadWorkspaces();
+  });
+
+  const syncActive = isSyncActive(account);
+
+  async function syncAllNow() {
+    setSyncingAll(true);
+    setError("");
+    try {
+      await GitHubService.SyncAll();
+      await refreshRemotes();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setSyncingAll(false);
+    }
+  }
+
+  async function downloadRemote(repo: string) {
+    setDownloading(repo);
+    setError("");
+    try {
+      const wsId = await GitHubService.DownloadWorkspace(repo);
+      onOpen(wsId);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setDownloading("");
+    }
+  }
 
   return (
     <div className="flex h-full flex-col">
@@ -72,6 +130,18 @@ export function Home({ lastId, onOpen }: Props) {
         </div>
         <div className="flex items-center gap-2">
           <UpdateNotice layout="header" />
+          {syncActive && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={syncingAll}
+              className="h-[35px] px-3.5 text-base [&_svg]:text-soft-foreground"
+              onClick={syncAllNow}
+              title="Sync workspaces with GitHub"
+            >
+              {syncingAll ? <Spinner /> : <RefreshCwIcon size={15} />} {syncingAll ? "Syncing…" : "Sync"}
+            </Button>
+          )}
           <Button type="button" variant="outline" className="h-[35px] px-3.5 text-base [&_svg]:text-soft-foreground" onClick={() => openSettings()}>
             <SettingsIcon size={16} /> Settings
           </Button>
@@ -139,6 +209,7 @@ export function Home({ lastId, onOpen }: Props) {
                   key={w.id}
                   ws={w}
                   focused={w.id === focusId && list.length > 1}
+                  syncStatus={statuses[w.id]}
                   onOpen={() => onOpen(w.id)}
                   onDelete={async () => {
                     await WorkspaceService.DeleteWorkspace(w.id);
@@ -147,6 +218,28 @@ export function Home({ lastId, onOpen }: Props) {
                 />
               ))}
             </div>
+          )}
+
+          {remotes.length > 0 && (
+            <section className={cn("mt-10", creating && DIMMED)} aria-labelledby="github-title">
+              <header className="mb-4 flex items-baseline gap-3.5">
+                <h2 id="github-title" className="text-[21px] leading-[1.2] font-bold">
+                  From GitHub
+                </h2>
+                <p className="text-sm text-muted-foreground">Synced workspaces on your GitHub account not yet on this computer.</p>
+              </header>
+              <div className={CARDS}>
+                {remotes.map((r) => (
+                  <RemoteWorkspaceCard
+                    key={r.repo}
+                    remote={r}
+                    downloading={downloading === r.repo}
+                    disabled={!!downloading}
+                    onDownload={() => downloadRemote(r.repo)}
+                  />
+                ))}
+              </div>
+            </section>
           )}
 
           {workspaces && (
@@ -192,9 +285,22 @@ const CARD_NAME = "min-w-0 line-clamp-2 text-[18px] leading-[1.3] font-[650] [ov
 const NUM = "font-mono text-xs text-muted-foreground tabular-nums";
 
 /** A workspace card. Delete asks first in a popup, since it removes the code and notes for good. */
-function WorkspaceCard({ ws, focused, onOpen, onDelete }: { ws: Summary; focused: boolean; onOpen: () => void; onDelete: () => Promise<void> }) {
+function WorkspaceCard({
+  ws,
+  focused,
+  syncStatus,
+  onOpen,
+  onDelete,
+}: {
+  ws: Summary;
+  focused: boolean;
+  syncStatus?: WorkspaceStatus;
+  onOpen: () => void;
+  onDelete: () => Promise<void>;
+}) {
   const [confirming, setConfirming] = useState(false);
   const { passed, total } = ws.progress;
+  const synced = !!syncStatus && syncStatus.state !== SyncState.StateLocal;
   return (
     <div className={card(focused)}>
       <button className={CARD_BODY} onClick={onOpen}>
@@ -209,8 +315,11 @@ function WorkspaceCard({ ws, focused, onOpen, onDelete }: { ws: Summary; focused
         </span>
         <span className="mt-auto flex flex-col gap-2 pt-2.5">
           <ProgressBar passed={passed} total={total} />
-          <span className={NUM}>
-            {passed} / {total}
+          <span className="flex items-center gap-2">
+            <span className={NUM}>
+              {passed} / {total}
+            </span>
+            {syncStatus && <SyncBadge status={syncStatus} />}
           </span>
         </span>
       </button>
@@ -230,7 +339,8 @@ function WorkspaceCard({ ws, focused, onOpen, onDelete }: { ws: Summary; focused
           onConfirm={onDelete}
           onCancel={() => setConfirming(false)}
         >
-          <p>This removes everything in it for good: your code, mission, notes, lessons, learning records, chats and progress.</p>
+          <p>This removes everything in it on this computer: your code, mission, notes, lessons, learning records, chats and progress.</p>
+          {synced && <p className="text-muted-foreground">Your private GitHub repository stays intact so you can download it again later.</p>}
           <p className="text-muted-foreground">
             {passed} of {total} objectives passed. This can't be undone.
           </p>
@@ -238,6 +348,68 @@ function WorkspaceCard({ ws, focused, onOpen, onDelete }: { ws: Summary; focused
       )}
     </div>
   );
+}
+
+function SyncBadge({ status }: { status: WorkspaceStatus }) {
+  if (status.state === SyncState.StateLocal) return null;
+  if (status.state === SyncState.StateSyncing) {
+    return (
+      <span className="inline-flex items-center text-muted-foreground" title="Syncing with GitHub">
+        <Spinner className="size-3" />
+      </span>
+    );
+  }
+  if (status.state === SyncState.StateConflict || status.state === SyncState.StateError) {
+    return (
+      <span className="inline-flex items-center text-fail" title={status.error || "GitHub sync needs attention"}>
+        <TriangleAlertIcon size={13} />
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center text-muted-foreground" title="Synced with GitHub">
+      <CloudIcon size={13} />
+    </span>
+  );
+}
+
+function RemoteWorkspaceCard({
+  remote,
+  downloading,
+  disabled,
+  onDownload,
+}: {
+  remote: RemoteWorkspace;
+  downloading: boolean;
+  disabled: boolean;
+  onDownload: () => void;
+}) {
+  return (
+    <div className={cn(card(false), CARD_BODY)}>
+      <span className={CARD_HEAD}>
+        <span className={CARD_NAME} title={remote.title}>
+          {remote.title}
+        </span>
+        <CloudIcon size={22} className="mt-1 flex-none text-muted-foreground" />
+      </span>
+      <span className="truncate font-mono text-xs text-muted-foreground" title={remote.repo}>
+        {remote.repo}
+      </span>
+      <div className="mt-auto flex items-center justify-between gap-2 pt-2.5">
+        <span className={NUM}>{remote.updatedAt ? formatRemoteDate(remote.updatedAt) : ""}</span>
+        <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={onDownload}>
+          {downloading ? <Spinner className="size-3.5" /> : <CloudDownloadIcon size={14} />}
+          {downloading ? "Downloading…" : "Download"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function formatRemoteDate(iso: string): string {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return "";
+  return `Updated ${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
 }
 
 function IdeaCard({ idea, picked, onPick }: { idea: Idea; picked: boolean; onPick: () => void }) {

@@ -15,6 +15,7 @@ import (
 	"github.com/LukasKH/tutortop/internal/copilot"
 	"github.com/LukasKH/tutortop/internal/editor"
 	"github.com/LukasKH/tutortop/internal/events"
+	"github.com/LukasKH/tutortop/internal/github"
 	"github.com/LukasKH/tutortop/internal/mcp"
 	"github.com/LukasKH/tutortop/internal/sandbox"
 	"github.com/LukasKH/tutortop/internal/settings"
@@ -32,12 +33,14 @@ type Services struct {
 	Chat       *threads.ChatService
 	Editor     *editor.Service
 	Copilot    *copilot.Service
+	GitHub     *github.Service
 }
 
 // New builds the services on the user's workspaces and settings, with
 // thread agents on the agent CLIs installed on the computer.
 func New(browser copilot.Browser) (*Services, error) {
-	settingsStore := settings.NewStore(filepath.Join(xdg.ConfigHome, "tutortop", "settings.yaml"))
+	configDir := filepath.Join(xdg.ConfigHome, "tutortop")
+	settingsStore := settings.NewStore(filepath.Join(configDir, "settings.yaml"))
 	// The workspaces folder: TUTORTOP_HOME, else the one chosen in the
 	// settings, else ~/Tutortop. It's fixed for the run: running agents open
 	// their workspace by id.
@@ -54,21 +57,33 @@ func New(browser copilot.Browser) (*Services, error) {
 		return nil, err
 	}
 	agents := threads.NewAgents(settingsStore, tools, threads.InstalledCLI{})
-	return newServices(store, settingsStore, runner, agents, browser), nil
+	return newServices(store, settingsStore, configDir, runner, agents, browser), nil
 }
 
 // Start runs the background work the app starts with: building the unfinished
-// workspaces' sandbox images ahead and removing unused ones.
+// workspaces' sandbox images ahead, removing unused ones, and starting GitHub
+// workspace sync.
 func (s *Services) Start() {
 	s.Workspaces.warmUp()
+	github.Start(s.GitHub)
 }
 
 // newServices builds the pieces several services share once, and the
 // services on them: the workspaces in store, the settings, the sandbox
 // runner and the thread agents. Tests pass agents on a fake CLI.
-func newServices(store *workspace.Store, settingsStore *settings.Store, runner *sandbox.Runner, agents *threads.Agents, browser copilot.Browser) *Services {
+func newServices(store *workspace.Store, settingsStore *settings.Store, configDir string, runner *sandbox.Runner, agents *threads.Agents, browser copilot.Browser) *Services {
 	writers := threads.NewWriters(agents)
 	servers := editor.NewServers()
+	gh := github.NewService(store, settingsStore, configDir, browser, agents)
+	store.OnChange(func(wsID string, kind workspace.ChangeKind) {
+		github.HandleWorkspaceChange(gh, wsID, kind)
+	})
+	agents.OnIdle(func(wsID string) {
+		github.NotifyIdle(gh, wsID)
+	})
+	settingsStore.OnSyncModeChange(func() {
+		github.NotifySettingsChanged(gh)
+	})
 	return &Services{
 		Settings:   settings.NewService(settingsStore, runner, store.Root),
 		Workspaces: newWorkspaceService(store, settingsStore, runner, agents, writers, servers),
@@ -77,5 +92,6 @@ func newServices(store *workspace.Store, settingsStore *settings.Store, runner *
 		Chat:       threads.NewChatService(store, agents),
 		Editor:     editor.NewService(store, runner, servers),
 		Copilot:    copilot.NewService(filepath.Join(xdg.DataHome, "tutortop", "copilot"), browser),
+		GitHub:     gh,
 	}
 }

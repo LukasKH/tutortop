@@ -22,7 +22,7 @@ type Thread struct {
 // or a writer is a task id: task ids are numbered, so they never start with
 // "lesson-" or "write-".
 func ParseThread(name string) (Thread, error) {
-	if !validName(name) {
+	if !ValidName(name) {
 		return Thread{}, fmt.Errorf("invalid chat thread %q", name)
 	}
 	if id, ok := strings.CutPrefix(name, "lesson-"); ok {

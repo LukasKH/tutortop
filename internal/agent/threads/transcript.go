@@ -70,44 +70,53 @@ func (t *transcript) handle(ev agent.Event) {
 			t.showWorking(t.working.Thinking, label)
 		}
 	case agent.EventText:
-		t.showWorking("", "")
-		if t.current == nil {
-			t.current = &workspace.ChatItem{ID: uuid.New().String(), Thread: t.thread, Role: workspace.RoleAssistant, At: time.Now()}
-		}
-		t.current.Text += ev.Text
-		events.Emit(events.ChatMessage, events.Chat{Workspace: w.ID, Item: *t.current})
+		t.streamText(ev.Text)
 	case agent.EventTool:
-		t.endText()
-		tool := ev.Tool
-		// A call's first event decides whether it shows; later ones only
-		// update its status. A call that arrives already failed was never
-		// shown, so there's nothing for the UI to drop.
-		item, seen := t.tools[tool.ID]
-		if !seen && tool.Status != agent.ToolFailed {
-			if label, show := toolLabel(tool); show {
-				item = &workspace.ChatItem{ID: uuid.New().String(), Thread: t.thread, Role: workspace.RoleTool, At: time.Now(), Text: label}
-			}
-			t.tools[tool.ID] = item
+		t.showTool(ev.Tool)
+	}
+}
+
+// streamText adds a piece of the assistant's reply and shows the reply so far.
+func (t *transcript) streamText(s string) {
+	t.showWorking("", "")
+	if t.current == nil {
+		t.current = &workspace.ChatItem{ID: uuid.New().String(), Thread: t.thread, Role: workspace.RoleAssistant, At: time.Now()}
+	}
+	t.current.Text += s
+	events.Emit(events.ChatMessage, events.Chat{Workspace: t.ws.ID, Item: *t.current})
+}
+
+// showTool shows a tool call's progress in the chat, and saves it once done.
+func (t *transcript) showTool(tool agent.Tool) {
+	t.endText()
+	// A call's first event decides whether it shows; later ones only
+	// update its status. A call that arrives already failed was never
+	// shown, so there's nothing for the UI to drop.
+	item, seen := t.tools[tool.ID]
+	if !seen && tool.Status != agent.ToolFailed {
+		if label, show := toolLabel(tool); show {
+			item = &workspace.ChatItem{ID: uuid.New().String(), Thread: t.thread, Role: workspace.RoleTool, At: time.Now(), Text: label}
 		}
-		if tool.Status != agent.ToolRunning {
-			delete(t.tools, tool.ID)
-		}
-		// Keep preparing/thinking visible while a hidden call (such as
-		// propose_curriculum link checking) runs; clear once a visible call
-		// takes over or any call completes.
-		if item != nil || tool.Status != agent.ToolRunning {
-			t.showWorking("", "")
-		}
-		if item == nil {
-			return
-		}
-		item.Status = chatStatus[tool.Status]
-		events.Emit(events.ChatMessage, events.Chat{Workspace: w.ID, Item: *item})
-		// A failed call is the tutor's to recover from, not the learner's:
-		// the UI drops it, and it isn't saved.
-		if tool.Status == agent.ToolDone {
-			_ = w.AppendChat(*item)
-		}
+		t.tools[tool.ID] = item
+	}
+	if tool.Status != agent.ToolRunning {
+		delete(t.tools, tool.ID)
+	}
+	// Keep preparing/thinking visible while a hidden call (such as
+	// propose_curriculum link checking) runs; clear once a visible call
+	// takes over or any call completes.
+	if item != nil || tool.Status != agent.ToolRunning {
+		t.showWorking("", "")
+	}
+	if item == nil {
+		return
+	}
+	item.Status = chatStatus[tool.Status]
+	events.Emit(events.ChatMessage, events.Chat{Workspace: t.ws.ID, Item: *item})
+	// A failed call is the tutor's to recover from, not the learner's:
+	// the UI drops it, and it isn't saved.
+	if tool.Status == agent.ToolDone {
+		_ = t.ws.AppendChat(*item)
 	}
 }
 

@@ -15,6 +15,7 @@ export type {
     Questions,
     Sandbox,
     SandboxCheck,
+    Sync,
     Task,
     Working,
     Workspace

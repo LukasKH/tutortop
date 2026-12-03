@@ -10,6 +10,7 @@ import (
 	"github.com/LukasKH/tutortop/internal/copilot"
 	"github.com/LukasKH/tutortop/internal/editor"
 	"github.com/LukasKH/tutortop/internal/events"
+	"github.com/LukasKH/tutortop/internal/github"
 	"github.com/LukasKH/tutortop/internal/shellpath"
 	"github.com/LukasKH/tutortop/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -25,6 +26,7 @@ var (
 	_ application.ServiceShutdown = (*threads.ChatService)(nil)
 	_ application.ServiceShutdown = (*editor.Service)(nil)
 	_ application.ServiceShutdown = (*copilot.Service)(nil)
+	_ application.ServiceShutdown = (*github.Service)(nil)
 	_ application.ServiceShutdown = (*update.Service)(nil)
 )
 
@@ -46,14 +48,15 @@ func main() {
 	wails := application.New(application.Options{
 		Name:        "Tutortop",
 		Description: "Learn anything verifiable, with your own AI tutor",
-		// Wails shuts these down in reverse order. No service needs another
-		// stopped last: Chat ends the agents, and Editor and Copilot stop
-		// their language servers, each on its own.
+		// Wails shuts these down in reverse order. GitHub is registered before
+		// Chat so running agents finish stopping before GitHub flushes the
+		// final workspace commits on quit.
 		Services: []application.Service{
 			application.NewService(services.Settings),
 			application.NewService(services.Workspaces),
 			application.NewService(services.Tasks),
 			application.NewService(services.Lessons),
+			application.NewService(services.GitHub),
 			application.NewService(services.Chat),
 			application.NewService(services.Editor),
 			application.NewService(services.Copilot),
@@ -76,7 +79,7 @@ func main() {
 	update.Start(updates)
 	services.Start()
 
-	wails.Window.NewWithOptions(application.WebviewWindowOptions{
+	win := wails.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "Tutortop",
 		Width:            1440,
 		Height:           900,
@@ -102,6 +105,9 @@ func main() {
 			},
 		},
 	})
+	// Hide immediately on every quit path (including Cmd+Q on macOS) so the
+	// bounded shutdown GitHub flush finishes silently in the background.
+	wails.OnShutdown(func() { win.Hide() })
 
 	if err := wails.Run(); err != nil {
 		log.Fatal(err)
@@ -125,6 +131,7 @@ func registerEvents() {
 	application.RegisterEvent[events.Install](string(events.CopilotInstalled))
 	application.RegisterEvent[events.Sandbox](string(events.SandboxChanged))
 	application.RegisterEvent[update.State](string(events.UpdateChanged))
+	application.RegisterEvent[events.Sync](string(events.SyncChanged))
 }
 
 // wailsBrowser opens URLs through Wails so internal/copilot stays free of it.

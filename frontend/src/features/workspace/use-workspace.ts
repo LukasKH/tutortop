@@ -1,5 +1,5 @@
 import { createContext, use, useCallback, useEffect, useReducer } from "react";
-import { ChatService, WorkspaceService, AppEvents, errorText, useEvent, type ChatItem } from "@/lib/api";
+import { ChatService, GitHubService, WorkspaceService, AppEvents, errorText, useEvent, type ChatItem } from "@/lib/api";
 import type { UseOpenItemResult } from "@/features/workspace/use-open-item";
 import { initialWorkspace, isBusy, reduceWorkspace, tutorBusy, writingObjectives } from "@/features/workspace/workspace-state";
 
@@ -27,6 +27,10 @@ export function useWorkspace(id: string) {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    GitHubService.NotifyOpen(id).catch(() => {});
+  }, [id]);
 
   // Published tasks and lessons also open or get pointed out (use-open-item.ts).
   useEvent(AppEvents.WorkspaceChanged, ({ workspace }) => workspace === id && refresh());

@@ -82,6 +82,12 @@ export interface Prefs {
      * edited to GitHub.
      */
     "copilot": boolean;
+
+    /**
+     * SyncMode controls GitHub workspace syncing: local only (""), selected
+     * workspaces ("selected"), or all workspaces automatically ("all").
+     */
+    "syncMode"?: SyncMode;
 }
 
 /**
@@ -98,3 +104,28 @@ export interface ProviderStatus {
     "installed": boolean;
     "path"?: string;
 }
+
+/**
+ * SyncMode controls whether and which workspaces sync to GitHub.
+ */
+export enum SyncMode {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    /**
+     * local only (default)
+     */
+    SyncOff = "",
+
+    /**
+     * sync only workspaces the learner opts into
+     */
+    SyncSelected = "selected",
+
+    /**
+     * automatically sync every local and remote workspace
+     */
+    SyncAll = "all",
+};

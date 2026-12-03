@@ -4,6 +4,7 @@ import { Home } from "@/features/home/home";
 import { SettingsDialog } from "@/features/settings/settings-dialog";
 import { SettingsContext, type SettingsPage } from "@/features/settings/use-settings";
 import { checkEnvironment, loadModels } from "@/lib/agents";
+import { applySyncEvent, loadSync } from "@/lib/sync";
 import { applyUpdate, loadUpdate } from "@/lib/update";
 import { WorkspaceView } from "@/features/workspace/workspace-view";
 import { useStored } from "@/hooks/use-stored";
@@ -28,6 +29,21 @@ export function AppRoot() {
 
   const agent = settings?.agent ?? "";
   useEvent(AppEvents.UpdateChanged, applyUpdate);
+  useEvent(AppEvents.SyncChanged, (ev) => {
+    applySyncEvent(ev);
+    // Sign-in and sign-out update syncMode in settings.yaml on the backend.
+    if (!ev.workspace && inFlight.current.size === 0) {
+      const seq = saves.current;
+      SettingsService.Load()
+        .then((prefs) => {
+          // A change made while loading is newer than what was read.
+          if (saves.current !== seq || inFlight.current.size > 0) return;
+          saved.current = { seq, prefs };
+          setSettings(prefs);
+        })
+        .catch(() => {});
+    }
+  });
   useEvent(AppEvents.SandboxChanged, () => {
     checkEnvironment().catch(() => {});
   });
@@ -35,6 +51,7 @@ export function AppRoot() {
     const controller = new AbortController();
     checkEnvironment().catch(() => {});
     loadUpdate().catch(() => {});
+    loadSync().catch(() => {});
     SettingsService.Load().then((prefs) => {
       if (controller.signal.aborted || saves.current > 0) return;
       saved.current = { seq: 0, prefs };

@@ -56,7 +56,7 @@ const (
 )
 
 func (w *Workspace) AppendChat(item ChatItem) error {
-	if !validName(item.Thread) {
+	if !ValidName(item.Thread) {
 		return fmt.Errorf("invalid chat thread %q", item.Thread)
 	}
 	// A tutor still winding down after its workspace was deleted mustn't
@@ -74,7 +74,7 @@ func (w *Workspace) AppendChat(item ChatItem) error {
 
 // Chat returns one thread's transcript.
 func (w *Workspace) Chat(thread string) ([]ChatItem, error) {
-	if !validName(thread) {
+	if !ValidName(thread) {
 		return nil, fmt.Errorf("invalid chat thread %q", thread)
 	}
 	return readJSONL[ChatItem](w.path(".tutortop", "chat", thread+".jsonl"))
@@ -99,7 +99,7 @@ type ChatImage struct {
 // SaveChatImage keeps a picture the learner attached in a thread. It must be
 // a PNG, JPEG, GIF or WebP, as its bytes tell, of at most MaxChatImageBytes.
 func (w *Workspace) SaveChatImage(thread string, data []byte) (ChatImage, error) {
-	if !validName(thread) {
+	if !ValidName(thread) {
 		return ChatImage{}, fmt.Errorf("invalid chat thread %q", thread)
 	}
 	if len(data) > MaxChatImageBytes {
@@ -125,7 +125,7 @@ func (w *Workspace) SaveChatImage(thread string, data []byte) (ChatImage, error)
 // ChatImage returns a picture attached in a thread, by its name.
 func (w *Workspace) ChatImage(thread, name string) (ChatImage, error) {
 	mimeType := chatImageTypes[filepath.Ext(name)]
-	if !validName(thread) || !validName(name) || mimeType == "" {
+	if !ValidName(thread) || !ValidName(name) || mimeType == "" {
 		return ChatImage{}, fmt.Errorf("invalid chat image %q in %q", name, thread)
 	}
 	img := ChatImage{Name: name, Path: w.path(".tutortop", "chat", thread, name), MIMEType: mimeType}

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/LukasKH/tutortop/internal/agent"
 	"github.com/LukasKH/tutortop/internal/atomicfile"
@@ -36,11 +37,68 @@ type Prefs struct {
 	// at a time (internal/copilot). Off by default: it sends the file being
 	// edited to GitHub.
 	Copilot bool `yaml:"copilot,omitempty" json:"copilot"`
+	// SyncMode controls GitHub workspace syncing: local only (""), selected
+	// workspaces ("selected"), or all workspaces automatically ("all").
+	SyncMode SyncMode `yaml:"sync_mode,omitempty" json:"syncMode,omitempty"`
+}
+
+// SyncMode controls whether and which workspaces sync to GitHub.
+type SyncMode string
+
+const (
+	SyncOff      SyncMode = ""         // local only (default)
+	SyncSelected SyncMode = "selected" // sync only workspaces the learner opts into
+	SyncAll      SyncMode = "all"      // automatically sync every local and remote workspace
+)
+
+func (m SyncMode) valid() bool {
+	switch m {
+	case SyncOff, SyncSelected, SyncAll:
+		return true
+	}
+	return false
 }
 
 // binary is the CLI to run for an agent: the path set up for it, or its name.
 func (p Prefs) binary(provider agent.Provider) string {
 	return cmp.Or(p.Agents[string(provider.ID)].Path, provider.Binary)
+}
+
+// clean checks p before it's saved, drops entries for unknown agents and
+// cleans its paths.
+func (p *Prefs) clean() error {
+	if !knownProvider(p.Provider) {
+		return fmt.Errorf("unknown agent %q", p.Provider)
+	}
+	if !p.SyncMode.valid() {
+		return fmt.Errorf("unknown sync mode %q", p.SyncMode)
+	}
+	for id := range p.Models {
+		if !knownProvider(id) {
+			delete(p.Models, id)
+		}
+	}
+	for id, a := range p.Agents {
+		switch {
+		case !knownProvider(id) || a == (AgentSetup{}):
+			delete(p.Agents, id)
+		case a.Off && id == p.Provider:
+			return fmt.Errorf("the tutor's agent can't be turned off; choose another agent first")
+		case a.Path != "" && !filepath.IsAbs(a.Path):
+			return fmt.Errorf("the agent's CLI needs a full path, not %q", a.Path)
+		case a.Path != "":
+			a.Path = filepath.Clean(a.Path)
+			p.Agents[id] = a
+		}
+	}
+	if p.WorkspacesFolder == "" {
+		return nil
+	}
+	if !filepath.IsAbs(p.WorkspacesFolder) {
+		return fmt.Errorf("the workspaces folder needs a full path, not %q", p.WorkspacesFolder)
+	}
+	p.WorkspacesFolder = filepath.Clean(p.WorkspacesFolder)
+	return nil
 }
 
 // ModelChoice is an agent's model and reasoning effort. Empty fields use the
@@ -62,13 +120,23 @@ type AgentSetup struct {
 
 // Store keeps the Prefs in a settings.yaml file.
 type Store struct {
-	path string
-	mu   sync.Mutex // a load doesn't read a half-done save
+	path             string
+	mu               sync.Mutex // a load doesn't read a half-done save
+	onSyncModeChange atomic.Pointer[func()]
 }
 
 // NewStore keeps the settings in the file at path, which needn't exist yet.
 func NewStore(path string) *Store {
 	return &Store{path: path}
+}
+
+// OnSyncModeChange registers a callback invoked when Save changes SyncMode.
+func (s *Store) OnSyncModeChange(fn func()) {
+	if fn == nil {
+		s.onSyncModeChange.Store(nil)
+		return
+	}
+	s.onSyncModeChange.Store(&fn)
 }
 
 // Load returns the saved settings, with an agent picked if none is saved
@@ -82,32 +150,10 @@ func (s *Store) Load() Prefs {
 
 // Save checks and stores the settings, creating a chosen workspaces folder.
 func (s *Store) Save(p Prefs) error {
-	if !knownProvider(p.Provider) {
-		return fmt.Errorf("unknown agent %q", p.Provider)
-	}
-	for id := range p.Models {
-		if !knownProvider(id) {
-			delete(p.Models, id)
-		}
-	}
-	for id, a := range p.Agents {
-		switch {
-		case !knownProvider(id) || a == (AgentSetup{}):
-			delete(p.Agents, id)
-		case a.Off && id == p.Provider:
-			return fmt.Errorf("the tutor's agent can't be turned off; choose another agent first")
-		case a.Path != "" && !filepath.IsAbs(a.Path):
-			return fmt.Errorf("the agent's CLI needs a full path, not %q", a.Path)
-		case a.Path != "":
-			a.Path = filepath.Clean(a.Path)
-			p.Agents[id] = a
-		}
+	if err := p.clean(); err != nil {
+		return err
 	}
 	if p.WorkspacesFolder != "" {
-		if !filepath.IsAbs(p.WorkspacesFolder) {
-			return fmt.Errorf("the workspaces folder needs a full path, not %q", p.WorkspacesFolder)
-		}
-		p.WorkspacesFolder = filepath.Clean(p.WorkspacesFolder)
 		if err := os.MkdirAll(p.WorkspacesFolder, 0o755); err != nil {
 			return fmt.Errorf("can't use %s for workspaces: %w", p.WorkspacesFolder, err)
 		}
@@ -117,11 +163,23 @@ func (s *Store) Save(p Prefs) error {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	prevBytes, _ := os.ReadFile(s.path) // missing file means default SyncOff
+	prevMode := load(prevBytes).SyncMode
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	return atomicfile.Write(s.path, b)
+	err = atomicfile.Write(s.path, b)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if prevMode != p.SyncMode {
+		if fn := s.onSyncModeChange.Load(); fn != nil {
+			(*fn)()
+		}
+	}
+	return nil
 }
 
 // load reads settings.yaml's content, which is empty if there's no file.
@@ -147,6 +205,9 @@ func load(b []byte) Prefs {
 		} else {
 			s.Agents[s.Provider] = a
 		}
+	}
+	if !s.SyncMode.valid() {
+		s.SyncMode = SyncOff
 	}
 	return s
 }

@@ -198,47 +198,58 @@ func (s *codexSession) notify(method string, params json.RawMessage) {
 			s.onEvent(Event{Kind: EventThinking, Text: "\n\n"})
 		}
 	case "item/started", "item/completed":
-		p, err := decode.JSON[struct {
-			Item codexItem `json:"item"`
-		}](params)
-		if err != nil {
-			return
-		}
-		// v2 file-change approvals only carry the item id, so remember
-		// which files each change touches.
-		if p.Item.Type == "fileChange" {
-			s.mu.Lock()
-			if method == "item/started" {
-				s.filePaths[p.Item.ID] = p.Item.paths()
-			} else {
-				delete(s.filePaths, p.Item.ID)
-			}
-			s.mu.Unlock()
-		}
-		t, ok := codexTool(p.Item)
-		if !ok {
-			return
-		}
-		t.ID, t.Status = p.Item.ID, ToolRunning
-		if method == "item/completed" {
-			t.Status = ToolDone
-			if p.Item.Status == codexFailed || p.Item.Status == codexDeclined {
-				t.Status = ToolFailed
-			}
-		}
-		s.onEvent(Event{Kind: EventTool, Tool: t})
+		s.item(method, params)
 	case "turn/completed":
-		p, err := decode.JSON[codexTurnParams](params)
-		if err != nil {
-			return
-		}
+		s.turnCompleted(params)
+	}
+}
+
+// item handles an item/started or item/completed notification: it tracks
+// file changes and shows the item as a tool call if it is one.
+func (s *codexSession) item(method string, params json.RawMessage) {
+	p, err := decode.JSON[struct {
+		Item codexItem `json:"item"`
+	}](params)
+	if err != nil {
+		return
+	}
+	// v2 file-change approvals only carry the item id, so remember
+	// which files each change touches.
+	if p.Item.Type == "fileChange" {
 		s.mu.Lock()
-		ch := s.turnDone
-		s.turnDone, s.turnID = nil, ""
-		s.mu.Unlock()
-		if ch != nil {
-			ch <- p.Turn
+		if method == "item/started" {
+			s.filePaths[p.Item.ID] = p.Item.paths()
+		} else {
+			delete(s.filePaths, p.Item.ID)
 		}
+		s.mu.Unlock()
+	}
+	t, ok := codexTool(p.Item)
+	if !ok {
+		return
+	}
+	t.ID, t.Status = p.Item.ID, ToolRunning
+	if method == "item/completed" {
+		t.Status = ToolDone
+		if p.Item.Status == codexFailed || p.Item.Status == codexDeclined {
+			t.Status = ToolFailed
+		}
+	}
+	s.onEvent(Event{Kind: EventTool, Tool: t})
+}
+
+// turnCompleted hands the finished turn to the Prompt waiting on it.
+func (s *codexSession) turnCompleted(params json.RawMessage) {
+	p, err := decode.JSON[codexTurnParams](params)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	ch := s.turnDone
+	s.turnDone, s.turnID = nil, ""
+	s.mu.Unlock()
+	if ch != nil {
+		ch <- p.Turn
 	}
 }
 

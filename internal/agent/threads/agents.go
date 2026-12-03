@@ -31,9 +31,11 @@ type Agents struct {
 	// ended (watchdog). Tests shorten it.
 	writerIdle time.Duration
 
-	mu     sync.Mutex
-	agents map[threadKey]*threadAgent
-	seq    uint64 // numbers busy and check changes and snapshots in order
+	mu        sync.Mutex
+	agents    map[threadKey]*threadAgent
+	seq       uint64 // numbers busy and check changes and snapshots in order
+	onIdle    atomic.Pointer[func(wsID string)]
+	busyCount sync.Map // wsID -> *atomic.Int32, read lock-free by IsBusy
 }
 
 // writerIdleLimit is long enough for a model that thinks hard between tool calls;
@@ -179,6 +181,24 @@ func (ag *Agents) State(wsID string) (busy map[string]bool, checks map[string]ev
 		}
 	}
 	return busy, checks, ag.seq
+}
+
+// IsBusy reports whether any tutor or writer thread is currently working in wsID.
+// Lock-free so callers holding a workspace lock can check it without risking
+// lock-order inversion with ag.mu.
+func (ag *Agents) IsBusy(wsID string) bool {
+	v, ok := ag.busyCount.Load(wsID)
+	return ok && v.(*atomic.Int32).Load() > 0
+}
+
+// OnIdle registers a callback invoked asynchronously when the last busy tutor
+// or writer thread in a workspace transitions back to idle.
+func (ag *Agents) OnIdle(fn func(wsID string)) {
+	if fn == nil {
+		ag.onIdle.Store(nil)
+		return
+	}
+	ag.onIdle.Store(&fn)
 }
 
 // EndWorkspace ends a workspace's agents and drops their MCP servers,
@@ -481,8 +501,19 @@ func (ag *Agents) setPending(ta *threadAgent, n int) {
 	was := ta.pending > 0
 	ta.pending = n
 	if busy := n > 0; busy != was {
+		delta := int32(-1)
+		if busy {
+			delta = 1
+		}
+		v, _ := ag.busyCount.LoadOrStore(ta.key.ws, &atomic.Int32{})
+		remaining := v.(*atomic.Int32).Add(delta)
 		ag.seq++
 		events.Emit(events.ThreadBusy, events.Busy{Workspace: ta.key.ws, Thread: ta.key.name, Busy: busy, Seq: ag.seq})
+		if !busy && remaining <= 0 {
+			if fn := ag.onIdle.Load(); fn != nil {
+				go (*fn)(ta.key.ws)
+			}
+		}
 	}
 }
 

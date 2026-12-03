@@ -5,6 +5,7 @@ export {
     ChatMark,
     ChatRole,
     ChatStatus,
+    ConflictChoice,
     ObjectiveStatus,
     TaskShape,
     TaskSize

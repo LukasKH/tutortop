@@ -1,10 +1,14 @@
 package workspace_test
 
 import (
+	"context"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/LukasKH/tutortop/internal/sandbox"
 	"github.com/LukasKH/tutortop/internal/workspace"
@@ -286,5 +290,218 @@ func TestListSummaryNextFollowsPlanOrder(t *testing.T) {
 	record(t, w, workspace.Attempt{TaskID: ta.ID, Kind: workspace.AttemptSubmit, Status: sandbox.StatusPassed})
 	if got := next(); got != "" {
 		t.Errorf("Next with all objectives passed = %q, want empty", got)
+	}
+}
+
+// Machine-local agent session state lives in gitignored .tutortop/local.json,
+// .gitattributes configures union merge for attempts.jsonl, and EnsureSyncFiles
+// migrates legacy provider/sessions fields out of tracked workspace.json.
+func TestSyncFilesKeepLocalStateOutOfGit(t *testing.T) {
+	w := newWorkspace(t)
+	if err := w.SetResumeID("claude", workspace.PlanThread.String(), "sess-123"); err != nil {
+		t.Fatal(err)
+	}
+	w.Commit("After resume id")
+
+	attrs, err := os.ReadFile(filepath.Join(w.Dir, ".gitattributes"))
+	if err != nil {
+		t.Fatalf("read .gitattributes: %v", err)
+	}
+	if !strings.Contains(string(attrs), ".tutortop/attempts.jsonl merge=union") {
+		t.Errorf(".gitattributes = %q, want union merge rule", attrs)
+	}
+
+	if _, err := exec.LookPath("git"); err == nil {
+		cmd := exec.Command("git", "ls-files", ".tutortop/local.json")
+		cmd.Dir = w.Dir
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git ls-files: %v", err)
+		}
+		if strings.TrimSpace(string(out)) != "" {
+			t.Errorf(".tutortop/local.json should be gitignored, got tracked: %q", out)
+		}
+	}
+
+	// Simulate an older workspace that still has provider + sessions in workspace.json
+	// and no .tutortop/local.json or .gitattributes yet.
+	_ = os.Remove(filepath.Join(w.Dir, ".tutortop", "local.json"))
+	_ = os.Remove(filepath.Join(w.Dir, ".gitattributes"))
+	legacyJSON := `{"id":"` + w.ID + `","title":"Test","created":"2026-01-01T00:00:00Z","provider":"codex","sessions":{"plan":"legacy-id"}}`
+	if err := os.WriteFile(filepath.Join(w.Dir, ".tutortop", "workspace.json"), []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.EnsureSyncFiles(); err != nil {
+		t.Fatalf("EnsureSyncFiles: %v", err)
+	}
+	got, err := w.UseProvider("codex")
+	if err != nil {
+		t.Fatalf("UseProvider after migration: %v", err)
+	}
+	if got[workspace.PlanThread.String()] != "legacy-id" {
+		t.Errorf("migrated sessions = %v, want plan=legacy-id", got)
+	}
+	wsBytes, err := os.ReadFile(filepath.Join(w.Dir, ".tutortop", "workspace.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wsBytes), "legacy-id") || strings.Contains(string(wsBytes), `"sessions"`) {
+		t.Errorf("workspace.json still holds legacy session fields: %s", wsBytes)
+	}
+
+	// Updating Meta (e.g. SetIcon) on an unmigrated legacy workspace must also
+	// preserve legacy provider/sessions instead of erasing them.
+	_ = os.Remove(filepath.Join(w.Dir, ".tutortop", "local.json"))
+	if err := os.WriteFile(filepath.Join(w.Dir, ".tutortop", "workspace.json"), []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetIcon("go"); err != nil {
+		t.Fatalf("SetIcon: %v", err)
+	}
+	got, err = w.UseProvider("codex")
+	if err != nil || got[workspace.PlanThread.String()] != "legacy-id" {
+		t.Errorf("SetIcon lost legacy sessions: %v, %v", got, err)
+	}
+
+	// User-added .gitattributes rules and CRLF endings are preserved.
+	customAttrs := "*.png binary\r\n.tutortop/attempts.jsonl merge=union\r\n"
+	if err := os.WriteFile(filepath.Join(w.Dir, ".gitattributes"), []byte(customAttrs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.EnsureSyncFiles(); err != nil {
+		t.Fatal(err)
+	}
+	attrs, err = os.ReadFile(filepath.Join(w.Dir, ".gitattributes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(attrs), "*.png binary") {
+		t.Errorf("EnsureSyncFiles clobbered custom .gitattributes: %q", attrs)
+	}
+}
+
+// Attempts returns entries sorted chronologically by At so git merge=union
+// appending lines out of order never alters first-answer quiz scoring.
+func TestAttemptsSortedChronologically(t *testing.T) {
+	w := newWorkspace(t)
+	later := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
+	earlier := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	// Write later first to simulate out-of-order merge=union hunks.
+	record(t, w, workspace.Attempt{LessonID: "0001-a", Kind: workspace.AttemptQuiz, Question: 0, Choice: 2, Passed: 0, At: later})
+	record(t, w, workspace.Attempt{LessonID: "0001-a", Kind: workspace.AttemptQuiz, Question: 0, Choice: 1, Passed: 1, At: earlier})
+
+	attempts, err := w.Attempts()
+	if err != nil || len(attempts) != 2 {
+		t.Fatalf("Attempts() = %+v, %v", attempts, err)
+	}
+	if attempts[0].Choice != 1 || attempts[1].Choice != 2 {
+		t.Errorf("Attempts order = [%d, %d], want chronological [1, 2]", attempts[0].Choice, attempts[1].Choice)
+	}
+}
+
+// SyncRemote skips mutating the working tree when canMutate returns false after
+// fetching remote commits, leaving remote changes unapplied until idle.
+func TestSyncRemoteCanMutateSkipsMerge(t *testing.T) {
+	if !workspace.GitAvailable() {
+		t.Skip("git not installed")
+	}
+	bare := filepath.Join(t.TempDir(), "remote.git")
+	if out, err := exec.Command("git", "init", "--bare", "-q", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %s (%v)", out, err)
+	}
+
+	ctx := context.Background()
+	storeA := &workspace.Store{Root: t.TempDir()}
+	wA, err := storeA.Create("Learn Go", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wA.SetOrigin(ctx, bare); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	storeB := &workspace.Store{Root: t.TempDir()}
+	wB, err := storeB.Clone(ctx, bare, wA.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// PC A pushes a new note while PC B has an agent busy (canMutate returns false).
+	if _, err := wA.SaveNotes("remote update"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := wB.SyncRemote(ctx, "", func() bool { return false })
+	if err != nil {
+		t.Fatalf("SyncRemote skipped err = %v", err)
+	}
+	if !res.Skipped || res.Pulled {
+		t.Errorf("SyncRemote = %+v, want Skipped=true Pulled=false", res)
+	}
+	if got := strings.TrimSpace(wB.ReadDoc("NOTES.md")); got != "" {
+		t.Errorf("NOTES.md was mutated despite canMutate=false: %q", got)
+	}
+}
+
+// PushOnly uploads local work without downloading: when origin moved on since
+// the last sync, git rejects the push and nothing remote lands locally.
+func TestPushOnlyNeverFetches(t *testing.T) {
+	if !workspace.GitAvailable() {
+		t.Skip("git not installed")
+	}
+	bare := filepath.Join(t.TempDir(), "remote.git")
+	if out, err := exec.Command("git", "init", "--bare", "-q", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %s (%v)", out, err)
+	}
+	ctx := context.Background()
+	wA, err := (&workspace.Store{Root: t.TempDir()}).Create("Learn Go", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wA.SetOrigin(ctx, bare); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	wB, err := (&workspace.Store{Root: t.TempDir()}).Clone(ctx, bare, wA.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// PC A pushes; PC B, which hasn't fetched since, then quits with its own edit.
+	if _, err := wA.SaveNotes("from A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wB.SaveMission("from B"); err != nil {
+		t.Fatal(err)
+	}
+	trackingRefs := func() string {
+		t.Helper()
+		out, err := exec.Command("git", "-C", wB.Dir, "for-each-ref", "refs/remotes").CombinedOutput()
+		if err != nil {
+			t.Fatalf("git for-each-ref: %s (%v)", out, err)
+		}
+		return string(out)
+	}
+	before := trackingRefs()
+
+	if err := wB.PushOnly(ctx, ""); err == nil {
+		t.Error("PushOnly succeeded although origin moved on; want git to reject the push")
+	}
+	if after := trackingRefs(); after != before {
+		t.Errorf("PushOnly fetched from origin:\nbefore: %q\nafter:  %q", before, after)
+	}
+	if got := strings.TrimSpace(wB.ReadDoc("NOTES.md")); got != "" {
+		t.Errorf("PushOnly merged remote NOTES.md = %q", got)
 	}
 }

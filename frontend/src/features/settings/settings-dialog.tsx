@@ -1,12 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Clipboard, Dialogs } from "@wailsio/runtime";
-import { AppEvents, CopilotService, errorText, useEvent, type DeviceCode, type Plan, type Setup } from "@/lib/api";
+import { Dialogs } from "@wailsio/runtime";
+import { AppEvents, CopilotService, SyncMode, errorText, useEvent, type Plan, type Setup } from "@/lib/api";
 import { checkEnvironment, useCheckingEnvironment, useEnvironment } from "@/lib/agents";
+import { useSync } from "@/lib/sync";
 import { updateNoticeLabel, useUpdate } from "@/lib/update";
 import { useTutor } from "@/features/settings/use-tutor";
 import { useSettings, type SettingsPage } from "@/features/settings/use-settings";
+import { useDeviceSignIn, type DeviceSignInService } from "@/features/settings/use-device-sign-in";
+import { DeviceSignInRow } from "@/features/settings/device-sign-in-row";
 import { TutorNote, TutorPicker } from "@/features/settings/tutor-picker";
 import { AgentsSetting } from "@/features/settings/agents-setting";
+import { SyncSetting } from "@/features/settings/sync-setting";
 import { UpdatesSetting } from "@/features/settings/updates-setting";
 import { AgentIcon } from "@/components/agent-icon";
 import { ErrorText } from "@/components/error-text";
@@ -16,7 +20,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ArrowUpCircle, GraduationCap, HardDrive, Sparkles } from "lucide-react";
+import { ArrowUpCircle, Cloud, GraduationCap, HardDrive, Sparkles } from "lucide-react";
 
 /**
  * App settings in a modal, one page at a time from the sidebar: the tutor and
@@ -26,9 +30,12 @@ import { ArrowUpCircle, GraduationCap, HardDrive, Sparkles } from "lucide-react"
 export function SettingsDialog({ initialPage = "tutor", onClose }: { initialPage?: SettingsPage; onClose: () => void }) {
   const { settings, change } = useSettings();
   const checkingEnv = useCheckingEnvironment();
+  const { account: githubAccount } = useSync();
   const update = useUpdate();
   const [envError, setEnvError] = useState("");
   const hasUpdate = updateNoticeLabel(update) !== "";
+  const showSync = !githubAccount || githubAccount.configured || initialPage === "sync";
+  const pages = showSync ? PAGES : PAGES.filter((p) => p.id !== "sync");
 
   if (!settings) return null;
   return (
@@ -52,7 +59,7 @@ export function SettingsDialog({ initialPage = "tutor", onClose }: { initialPage
         {/* A sidebar of pages, or a row of tabs above the page in a narrow window. */}
         <Tabs defaultValue={initialPage} orientation="vertical" className="min-h-0 flex-1 sm:flex-row">
           <TabsList className="h-auto gap-1 overflow-x-auto px-3 py-2 sm:w-44 sm:flex-col sm:items-stretch sm:gap-0.5 sm:border-r sm:border-b-0 sm:px-2 sm:py-3">
-            {PAGES.map(({ id, label, Icon }) => (
+            {pages.map(({ id, label, Icon }) => (
               <TabsTrigger
                 key={id}
                 value={id}
@@ -104,6 +111,10 @@ export function SettingsDialog({ initialPage = "tutor", onClose }: { initialPage
             <WorkspacesFolder folder={settings.workspacesFolder ?? ""} onChange={(f) => change({ ...settings, workspacesFolder: f })} />
           </TabsContent>
 
+          <TabsContent value="sync" className={PAGE}>
+            <SyncSetting mode={settings.syncMode ?? SyncMode.SyncOff} onChangeMode={(syncMode) => change({ ...settings, syncMode })} />
+          </TabsContent>
+
           <TabsContent value="updates" className={PAGE}>
             <UpdatesSetting />
           </TabsContent>
@@ -118,6 +129,7 @@ const PAGES: { id: SettingsPage; label: string; Icon: typeof GraduationCap }[] =
   { id: "tutor", label: "Tutor", Icon: GraduationCap },
   { id: "autocomplete", label: "Autocomplete", Icon: Sparkles },
   { id: "storage", label: "Storage", Icon: HardDrive },
+  { id: "sync", label: "GitHub Sync", Icon: Cloud },
   { id: "updates", label: "Updates", Icon: ArrowUpCircle },
 ];
 
@@ -144,15 +156,21 @@ export function TutorLine() {
 
 const DOWNLOADING = "Downloading Copilot, about 120 MB…";
 
+const COPILOT_SIGN_IN: DeviceSignInService<Setup> = {
+  signIn: CopilotService.SignIn,
+  finishSignIn: CopilotService.FinishSignIn,
+  signOut: CopilotService.SignOut,
+  load: CopilotService.Setup,
+};
+
 /**
  * GitHub Copilot's suggestions in the editor, in three steps: install its
  * language server, sign in to GitHub, turn suggestions on.
  */
 function CopilotSetting({ enabled, onChange }: { enabled: boolean; onChange: (on: boolean) => Promise<void> }) {
   const [setup, setSetup] = useState<Setup | null>(null);
-  const [code, setCode] = useState<DeviceCode | null>(null);
-  const [busy, setBusy] = useState(""); // what's going on, while a step runs
-  const [error, setError] = useState("");
+  const flow = useDeviceSignIn(COPILOT_SIGN_IN, setSetup);
+  const { busy, error, setError, step, signOut } = flow;
   // The install outlives this screen: one started before it was last closed
   // is still downloading, and tells when it ends.
   const working = busy || (setup?.installing ? DOWNLOADING : "");
@@ -161,7 +179,7 @@ function CopilotSetting({ enabled, onChange }: { enabled: boolean; onChange: (on
     CopilotService.Setup()
       .then(setSetup)
       .catch((e) => setError(errorText(e)));
-  }, []);
+  }, [setError]);
   useEvent(AppEvents.CopilotInstalled, ({ error }) => {
     if (busy) return; // this screen's own step shows how it went
     setError(error ? errorText(error) : "");
@@ -173,50 +191,12 @@ function CopilotSetting({ enabled, onChange }: { enabled: boolean; onChange: (on
       });
   });
 
-  /** Runs one step, showing what it's doing, then the setup it leaves. */
-  async function step(doing: string, work: () => Promise<Setup | null>) {
-    setBusy(doing);
-    setError("");
-    try {
-      const next = await work();
-      if (next) setSetup(next);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy("");
-    }
-  }
-
   const install = () => step(DOWNLOADING, () => CopilotService.Install());
   const check = () => step("Checking…", () => CopilotService.Setup());
-  const signIn = () =>
-    step("Starting sign-in…", async () => {
-      const c = await CopilotService.SignIn();
-      if (!c.userCode) return CopilotService.Setup(); // signed in already, e.g. in another editor
-      setCode(c);
-      return null;
-    });
-  // Copilot opens GitHub's page; the code is on the clipboard to paste there.
-  // The address is shown too, for when no browser opens (server mode).
-  const finishSignIn = ({ userCode, verificationUri }: DeviceCode) =>
-    step(`Waiting for you to paste the code ${userCode} at ${verificationUri?.replace(/^https?:\/\//, "") || "GitHub"}…`, async () => {
-      // Best-effort: the code stays visible on screen if clipboard access fails.
-      await Clipboard.SetText(userCode).catch(() => {});
-      try {
-        return await CopilotService.FinishSignIn();
-      } finally {
-        setCode(null);
-      }
-    });
   function toggle(on: boolean) {
     setError("");
     onChange(on).catch((e) => setError(errorText(e)));
   }
-  const signOut = () =>
-    step("Signing out…", async () => {
-      await CopilotService.SignOut();
-      return CopilotService.Setup();
-    });
 
   return (
     <div className={FIELD}>
@@ -240,18 +220,8 @@ function CopilotSetting({ enabled, onChange }: { enabled: boolean; onChange: (on
             Install
           </Button>
         </SettingRow>
-      ) : code ? (
-        <SettingRow text="Sign in on GitHub with a one-time code">
-          <Button type="button" variant="ghost" disabled={!!working} onClick={() => finishSignIn(code)}>
-            Copy code and open GitHub
-          </Button>
-        </SettingRow>
-      ) : !setup.user && !setup.problem ? (
-        <SettingRow text="Not signed in">
-          <Button type="button" variant="ghost" disabled={!!working} onClick={signIn}>
-            Sign in with GitHub
-          </Button>
-        </SettingRow>
+      ) : flow.code || (!setup.user && !setup.problem) ? (
+        <DeviceSignInRow flow={flow} disabled={!!working} />
       ) : (
         <>
           {setup.user && (
@@ -317,7 +287,7 @@ function allowance(plan: Plan | null | undefined): string {
 }
 
 /** A line of grey text with its action on the right. */
-function SettingRow({ text, children }: { text: ReactNode; children: ReactNode }) {
+export function SettingRow({ text, children }: { text: ReactNode; children: ReactNode }) {
   return (
     <div className="flex min-w-0 items-center justify-between gap-2 text-sm text-soft-foreground">
       <span className="min-w-0">{text}</span>
@@ -399,8 +369,8 @@ function WorkspacesFolder({ folder, onChange }: { folder: string; onChange: (fol
 // A page's fields, scrolling on their own under the fixed header.
 const PAGE = "flex min-h-0 flex-col gap-[18px] overflow-auto px-5 pt-4 pb-5";
 
-const FIELD = "flex min-w-0 flex-col gap-1.5";
+export const FIELD = "flex min-w-0 flex-col gap-1.5";
 
-const FIELD_LABEL = "text-sm text-muted-foreground";
+export const FIELD_LABEL = "text-sm text-muted-foreground";
 
-const FIELD_NOTE = "text-xs text-muted-foreground";
+export const FIELD_NOTE = "text-xs text-muted-foreground";

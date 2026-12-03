@@ -137,6 +137,19 @@ export enum ChatStatus {
 };
 
 /**
+ * ConflictChoice decides how ResolveConflict resolves a diverged workspace.
+ */
+export enum ConflictChoice {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    ConflictKeepLocal = "local",
+    ConflictUseRemote = "remote",
+};
+
+/**
  * Curriculum is the plan: an ordered list of modules, each with objectives.
  * It holds no progress; that is derived from attempts, so the agent can't fake it.
  */

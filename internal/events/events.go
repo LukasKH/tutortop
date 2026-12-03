@@ -5,6 +5,7 @@ package events
 
 import (
 	"sync/atomic"
+	"time"
 
 	"github.com/LukasKH/tutortop/internal/update"
 	"github.com/LukasKH/tutortop/internal/workspace"
@@ -28,6 +29,7 @@ const (
 	CopilotInstalled   Name[Install]      = "copilot:installed" // the Settings screen checks Copilot again
 	SandboxChanged     Name[Sandbox]      = "sandbox:changed"   // the frontend checks the environment again
 	UpdateChanged      Name[update.State] = "update:changed"
+	SyncChanged        Name[Sync]         = "sync:changed" // GitHub sync account or workspace status changed
 )
 
 // emitter is wired by main.go to Wails' event bus. Tests leave it unset.
@@ -63,6 +65,18 @@ type Install struct {
 
 // Sandbox tells that Docker Desktop started booting or finished doing so.
 type Sandbox struct{}
+
+// Sync carries a GitHub workspace status change, or signals an account/mode
+// change when Workspace is empty.
+type Sync struct {
+	Workspace    string    `json:"workspace,omitempty"`
+	State        string    `json:"state,omitempty"`
+	RepoURL      string    `json:"repoUrl,omitempty"`
+	LastSyncedAt time.Time `json:"lastSyncedAt,omitzero"`
+	Error        string    `json:"error,omitempty"`
+	Conflicts    []string  `json:"conflicts,omitempty"`
+	Deleted      bool      `json:"deleted,omitempty"`
+}
 
 // Chat is a new or updated chat message.
 type Chat struct {
