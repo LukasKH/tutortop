@@ -18,6 +18,7 @@ go.work.sum
 
 # Local tooling
 .claude/settings.local.json
+.claude/worktrees/
 .DS_Store
 
 # Written by `wails3 update build-assets` but unused: the package config is
