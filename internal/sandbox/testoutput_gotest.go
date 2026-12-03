@@ -49,18 +49,7 @@ func parseGoTestJSON(stdout string, hidden map[string]bool) ([]TestResult, bool)
 			output[top] = &strings.Builder{}
 			order = append(order, top)
 		}
-		switch ev.Action {
-		case goOutput:
-			if !strings.HasPrefix(strings.TrimSpace(ev.Output), "=== ") {
-				output[top].WriteString(ev.Output)
-			}
-		case goPass, goFail:
-			if ev.Test == top {
-				results[top].Passed = ev.Action == goPass
-			}
-		case goBuildOutput:
-			// Build output has no test; it's shown with the whole output.
-		}
+		ev.record(results[top], output[top])
 	}
 	out := make([]TestResult, 0, len(order))
 	allPassed := true
@@ -78,6 +67,24 @@ func parseGoTestJSON(stdout string, hidden map[string]bool) ([]TestResult, bool)
 		out = append(out, TestResult{Name: "(test program)", Message: "The test program failed outside any single test. See the output."})
 	}
 	return out, sawEvents
+}
+
+// record adds a test's event to r, the result for its top-level test, and
+// out, that test's output. A subtest's output goes to its parent, but only
+// the top-level test's own pass or fail sets the result.
+func (ev goTestEvent) record(r *TestResult, out *strings.Builder) {
+	switch ev.Action {
+	case goOutput:
+		if !strings.HasPrefix(strings.TrimSpace(ev.Output), "=== ") {
+			out.WriteString(ev.Output)
+		}
+	case goPass, goFail:
+		if ev.Test == r.Name {
+			r.Passed = ev.Action == goPass
+		}
+	case goBuildOutput:
+		// Build output has no test; it's shown with the whole output.
+	}
 }
 
 // humanGoOutput turns `go test -json` lines back into readable text.

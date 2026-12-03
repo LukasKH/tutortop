@@ -306,44 +306,57 @@ func checkQuiz(quiz []QuizQuestion, p *problems) {
 	}
 	positions := map[int]bool{}
 	for i, q := range quiz {
-		n := i + 1
-		if strings.TrimSpace(q.Question) == "" || strings.TrimSpace(q.Explanation) == "" {
-			p.addf("question %d needs a question and an explanation", n)
-		}
-		if len(q.Options) < 3 || len(q.Options) > 4 {
-			p.addf("question %d needs 3-4 options", n)
-			continue
-		}
-		if q.Answer < 0 || q.Answer >= len(q.Options) {
-			p.addf("question %d: answer must be an option index (0-%d)", n, len(q.Options)-1)
-			continue
-		}
-		positions[q.Answer] = true
-		minW, maxW, otherChars := 1<<30, 0, 0
-		for j, o := range q.Options {
-			words := len(strings.Fields(o))
-			minW, maxW = min(minW, words), max(maxW, words)
-			if j != q.Answer {
-				otherChars = max(otherChars, utf8.RuneCountInString(o))
-			}
-		}
-		if maxW-minW > 1 {
-			p.addf("question %d: options have %d to %d words; give them the same number of words so length doesn't hint at the answer", n, minW, maxW)
-		}
-		if answer := utf8.RuneCountInString(q.Options[q.Answer]); answer > otherChars+otherChars/4 {
-			p.addf("question %d: the correct option is clearly the longest; make the options the same length", n)
-		}
-		seen := map[string]bool{}
-		for _, o := range q.Options {
-			key := strings.ToLower(strings.TrimSpace(o))
-			if seen[key] {
-				p.addf("question %d has duplicate options", n)
-			}
-			seen[key] = true
+		if q.check(i+1, p) {
+			positions[q.Answer] = true
 		}
 	}
 	if len(quiz) >= 3 && len(positions) == 1 {
 		p.addf("the correct answer is in the same position in every question; vary it")
+	}
+}
+
+// check checks question n of a quiz. It reports whether Answer is a valid
+// option index, so the quiz can check where the answers sit.
+func (q QuizQuestion) check(n int, p *problems) bool {
+	if strings.TrimSpace(q.Question) == "" || strings.TrimSpace(q.Explanation) == "" {
+		p.addf("question %d needs a question and an explanation", n)
+	}
+	if len(q.Options) < 3 || len(q.Options) > 4 {
+		p.addf("question %d needs 3-4 options", n)
+		return false
+	}
+	if q.Answer < 0 || q.Answer >= len(q.Options) {
+		p.addf("question %d: answer must be an option index (0-%d)", n, len(q.Options)-1)
+		return false
+	}
+	q.checkOptions(n, p)
+	return true
+}
+
+// checkOptions checks that question n's options are distinct and similar
+// enough in length that the length doesn't give the answer away.
+func (q QuizQuestion) checkOptions(n int, p *problems) {
+	minW, maxW, otherChars := 1<<30, 0, 0
+	for j, o := range q.Options {
+		words := len(strings.Fields(o))
+		minW, maxW = min(minW, words), max(maxW, words)
+		if j != q.Answer {
+			otherChars = max(otherChars, utf8.RuneCountInString(o))
+		}
+	}
+	if maxW-minW > 1 {
+		p.addf("question %d: options have %d to %d words; give them the same number of words so length doesn't hint at the answer", n, minW, maxW)
+	}
+	if answer := utf8.RuneCountInString(q.Options[q.Answer]); answer > otherChars+otherChars/4 {
+		p.addf("question %d: the correct option is clearly the longest; make the options the same length", n)
+	}
+	seen := map[string]bool{}
+	for _, o := range q.Options {
+		key := strings.ToLower(strings.TrimSpace(o))
+		if seen[key] {
+			p.addf("question %d has duplicate options", n)
+		}
+		seen[key] = true
 	}
 }
 
