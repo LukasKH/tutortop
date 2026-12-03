@@ -1,11 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Clipboard, Dialogs } from "@wailsio/runtime";
-import { AppEvents, CopilotService, SyncMode, errorText, useEvent, type DeviceCode, type Plan, type Setup } from "@/lib/api";
+import { Dialogs } from "@wailsio/runtime";
+import { AppEvents, CopilotService, SyncMode, errorText, useEvent, type Plan, type Setup } from "@/lib/api";
 import { checkEnvironment, useCheckingEnvironment, useEnvironment } from "@/lib/agents";
 import { useSync } from "@/lib/sync";
 import { updateNoticeLabel, useUpdate } from "@/lib/update";
 import { useTutor } from "@/features/settings/use-tutor";
 import { useSettings, type SettingsPage } from "@/features/settings/use-settings";
+import { useDeviceSignIn, type DeviceSignInService } from "@/features/settings/use-device-sign-in";
+import { DeviceSignInRow } from "@/features/settings/device-sign-in-row";
 import { TutorNote, TutorPicker } from "@/features/settings/tutor-picker";
 import { AgentsSetting } from "@/features/settings/agents-setting";
 import { SyncSetting } from "@/features/settings/sync-setting";
@@ -154,15 +156,21 @@ export function TutorLine() {
 
 const DOWNLOADING = "Downloading Copilot, about 120 MB…";
 
+const COPILOT_SIGN_IN: DeviceSignInService<Setup> = {
+  signIn: CopilotService.SignIn,
+  finishSignIn: CopilotService.FinishSignIn,
+  signOut: CopilotService.SignOut,
+  load: CopilotService.Setup,
+};
+
 /**
  * GitHub Copilot's suggestions in the editor, in three steps: install its
  * language server, sign in to GitHub, turn suggestions on.
  */
 function CopilotSetting({ enabled, onChange }: { enabled: boolean; onChange: (on: boolean) => Promise<void> }) {
   const [setup, setSetup] = useState<Setup | null>(null);
-  const [code, setCode] = useState<DeviceCode | null>(null);
-  const [busy, setBusy] = useState(""); // what's going on, while a step runs
-  const [error, setError] = useState("");
+  const flow = useDeviceSignIn(COPILOT_SIGN_IN, setSetup);
+  const { busy, error, setError, step, signOut } = flow;
   // The install outlives this screen: one started before it was last closed
   // is still downloading, and tells when it ends.
   const working = busy || (setup?.installing ? DOWNLOADING : "");
@@ -171,7 +179,7 @@ function CopilotSetting({ enabled, onChange }: { enabled: boolean; onChange: (on
     CopilotService.Setup()
       .then(setSetup)
       .catch((e) => setError(errorText(e)));
-  }, []);
+  }, [setError]);
   useEvent(AppEvents.CopilotInstalled, ({ error }) => {
     if (busy) return; // this screen's own step shows how it went
     setError(error ? errorText(error) : "");
@@ -183,50 +191,12 @@ function CopilotSetting({ enabled, onChange }: { enabled: boolean; onChange: (on
       });
   });
 
-  /** Runs one step, showing what it's doing, then the setup it leaves. */
-  async function step(doing: string, work: () => Promise<Setup | null>) {
-    setBusy(doing);
-    setError("");
-    try {
-      const next = await work();
-      if (next) setSetup(next);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy("");
-    }
-  }
-
   const install = () => step(DOWNLOADING, () => CopilotService.Install());
   const check = () => step("Checking…", () => CopilotService.Setup());
-  const signIn = () =>
-    step("Starting sign-in…", async () => {
-      const c = await CopilotService.SignIn();
-      if (!c.userCode) return CopilotService.Setup(); // signed in already, e.g. in another editor
-      setCode(c);
-      return null;
-    });
-  // Copilot opens GitHub's page; the code is on the clipboard to paste there.
-  // The address is shown too, for when no browser opens (server mode).
-  const finishSignIn = ({ userCode, verificationUri }: DeviceCode) =>
-    step(`Waiting for you to paste the code ${userCode} at ${verificationUri?.replace(/^https?:\/\//, "") || "GitHub"}…`, async () => {
-      // Best-effort: the code stays visible on screen if clipboard access fails.
-      await Clipboard.SetText(userCode).catch(() => {});
-      try {
-        return await CopilotService.FinishSignIn();
-      } finally {
-        setCode(null);
-      }
-    });
   function toggle(on: boolean) {
     setError("");
     onChange(on).catch((e) => setError(errorText(e)));
   }
-  const signOut = () =>
-    step("Signing out…", async () => {
-      await CopilotService.SignOut();
-      return CopilotService.Setup();
-    });
 
   return (
     <div className={FIELD}>
@@ -250,18 +220,8 @@ function CopilotSetting({ enabled, onChange }: { enabled: boolean; onChange: (on
             Install
           </Button>
         </SettingRow>
-      ) : code ? (
-        <SettingRow text="Sign in on GitHub with a one-time code">
-          <Button type="button" variant="ghost" disabled={!!working} onClick={() => finishSignIn(code)}>
-            Copy code and open GitHub
-          </Button>
-        </SettingRow>
-      ) : !setup.user && !setup.problem ? (
-        <SettingRow text="Not signed in">
-          <Button type="button" variant="ghost" disabled={!!working} onClick={signIn}>
-            Sign in with GitHub
-          </Button>
-        </SettingRow>
+      ) : flow.code || (!setup.user && !setup.problem) ? (
+        <DeviceSignInRow flow={flow} disabled={!!working} />
       ) : (
         <>
           {setup.user && (

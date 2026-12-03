@@ -1,8 +1,9 @@
-import { useState } from "react";
-import { Browser, Clipboard } from "@wailsio/runtime";
-import { GitHubService, SyncMode, errorText, type Account, type GitHubDeviceCode } from "@/lib/api";
+import { Browser } from "@wailsio/runtime";
+import { GitHubService, SyncMode, errorText, type Account } from "@/lib/api";
 import { loadSync, setSyncAccount, useSync } from "@/lib/sync";
 import { FIELD, FIELD_LABEL, FIELD_NOTE, SettingRow } from "@/features/settings/settings-dialog";
+import { useDeviceSignIn, type DeviceSignInService } from "@/features/settings/use-device-sign-in";
+import { DeviceSignInRow } from "@/features/settings/device-sign-in-row";
 import { ErrorText } from "@/components/error-text";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -32,51 +33,21 @@ const MODE_OPTIONS: { value: SyncMode; label: string; detail: string }[] = [
   },
 ];
 
+const GITHUB_SIGN_IN: DeviceSignInService<Account> = {
+  signIn: GitHubService.SignIn,
+  finishSignIn: GitHubService.FinishSignIn,
+  signOut: GitHubService.SignOut,
+  load: loadSync,
+};
+
 /**
  * GitHub workspace sync in Settings: OAuth Device Flow sign-in and the three
  * sync modes (All workspaces, Selected workspaces, Local only).
  */
 export function SyncSetting({ mode, onChangeMode }: Props) {
   const { account } = useSync();
-  const [code, setCode] = useState<GitHubDeviceCode | null>(null);
-  const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
-
-  async function step(doing: string, work: () => Promise<Account | null>) {
-    setBusy(doing);
-    setError("");
-    try {
-      const next = await work();
-      if (next) setSyncAccount(next);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy("");
-    }
-  }
-
-  const startSignIn = () =>
-    step("Starting sign-in…", async () => {
-      const c = await GitHubService.SignIn();
-      setCode(c);
-      return null;
-    });
-
-  const finishSignIn = ({ userCode, verificationUri }: GitHubDeviceCode) =>
-    step(`Waiting for you to paste ${userCode} at ${verificationUri?.replace(/^https?:\/\//, "") || "GitHub"}…`, async () => {
-      await Clipboard.SetText(userCode).catch(() => {});
-      try {
-        return await GitHubService.FinishSignIn();
-      } finally {
-        setCode(null);
-      }
-    });
-
-  const signOut = () =>
-    step("Signing out…", async () => {
-      await GitHubService.SignOut();
-      return loadSync();
-    });
+  const flow = useDeviceSignIn(GITHUB_SIGN_IN, setSyncAccount);
+  const { busy, error, setError, step, signIn, signOut } = flow;
 
   const syncNow = () =>
     step("Syncing workspaces…", async () => {
@@ -107,18 +78,8 @@ export function SyncSetting({ mode, onChangeMode }: Props) {
           <p className="text-sm text-muted-foreground">
             GitHub OAuth isn't configured in this build. Set <code>TUTORTOP_GITHUB_CLIENT_ID</code> to a GitHub OAuth App client ID with Device Flow enabled.
           </p>
-        ) : code ? (
-          <SettingRow text={`One-time code: ${code.userCode}`}>
-            <Button type="button" variant="ghost" disabled={!!busy} onClick={() => finishSignIn(code)}>
-              Copy code and open GitHub
-            </Button>
-          </SettingRow>
-        ) : !account.user ? (
-          <SettingRow text="Not signed in">
-            <Button type="button" variant="ghost" disabled={!!busy} onClick={startSignIn}>
-              Sign in with GitHub
-            </Button>
-          </SettingRow>
+        ) : flow.code || !account.user ? (
+          <DeviceSignInRow flow={flow} disabled={!!busy} />
         ) : (
           <>
             <SettingRow text={`Signed in as ${account.user}`}>
@@ -133,7 +94,7 @@ export function SyncSetting({ mode, onChangeMode }: Props) {
             </SettingRow>
             {account.problem && (
               <SettingRow text={<span className="text-fail">{account.problem}</span>}>
-                <Button type="button" variant="ghost" disabled={!!busy} onClick={startSignIn}>
+                <Button type="button" variant="ghost" disabled={!!busy} onClick={signIn}>
                   Sign in again
                 </Button>
               </SettingRow>
