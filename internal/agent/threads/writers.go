@@ -2,6 +2,7 @@ package threads
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/LukasKH/tutortop/internal/events"
 	"github.com/LukasKH/tutortop/internal/workspace"
@@ -21,11 +22,17 @@ import (
 // Writers start objectives' writers, on the thread agents.
 type Writers struct {
 	agents *Agents
+
+	mu    sync.Mutex
+	gates map[string]chan struct{} // wsID -> closed once the latest rewrite's planner turn ends
 }
 
 // NewWriters starts writers on the thread agents.
 func NewWriters(agents *Agents) *Writers {
-	return &Writers{agents: agents}
+	return &Writers{
+		agents: agents,
+		gates:  map[string]chan struct{}{},
+	}
 }
 
 // readyAhead is how many unpassed objectives, in plan order, KeepReady keeps
@@ -40,11 +47,28 @@ func (wr *Writers) KeepReady(w *workspace.Workspace, why string) {
 	}
 }
 
-// Rewrite stops any running writers for w, clears already-written lessons
-// (except keepLessonID) and tasks of unpassed objectives, and starts fresh
-// writers for cleared objectives, any in-flight objectives that were stopped
-// (such as "Write it now" requests), and KeepReady for missing ones ahead.
-func (wr *Writers) Rewrite(w *workspace.Workspace, keepLessonID, why string) error {
+// RewriteAfter queues planMsg on the planning thread and immediately stops any
+// running writers for w, clears already-written lessons (except keepLessonID)
+// and tasks of unpassed objectives, and queues fresh writers for cleared
+// objectives, any stopped in-flight objectives (such as "Write it now"
+// requests), and KeepReady for missing ones ahead.
+//
+// Replacement writers show as busy right away, but wait to start their watchdog
+// and open their CLIs until planMsg's turn ends (including any earlier queued
+// plan turn). The gate releases on any planner outcome so cleared objectives
+// aren't left empty; stopping a writer or ending the workspace still cancels it.
+// Fails without clearing only if the planning tutor can't take planMsg; errors
+// from ClearUnsolved are posted in the plan chat instead of returned.
+func (wr *Writers) RewriteAfter(w *workspace.Workspace, planMsg Message, keepLessonID, why string) error {
+	done := make(chan struct{})
+	release := sync.OnceFunc(func() {
+		close(done)
+		wr.clearGate(w.ID, done)
+	})
+	if err := wr.agents.trySend(w, workspace.PlanThread, planMsg, release); err != nil {
+		return err
+	}
+	wr.setGate(w.ID, done)
 	stoppedIDs := wr.agents.endWriters(w.ID)
 	cleared, err := w.ClearUnsolved(keepLessonID)
 	if len(cleared) > 0 {
@@ -56,7 +80,7 @@ func (wr *Writers) Rewrite(w *workspace.Workspace, keepLessonID, why string) err
 			return
 		}
 		started[o.ID] = true
-		wr.Write(w, o, why)
+		wr.writeWaiting(w, o, why, done)
 	}
 	for _, o := range cleared {
 		start(o)
@@ -72,7 +96,15 @@ func (wr *Writers) Rewrite(w *workspace.Workspace, keepLessonID, why string) err
 			}
 		}
 	}
-	return err
+	if err != nil {
+		Post(w, workspace.ChatItem{
+			Thread: workspace.PlanThread.String(),
+			Role:   workspace.RoleNotice,
+			Status: workspace.ChatFailed,
+			Text:   "Couldn't regenerate unsolved lessons and exercises: " + err.Error(),
+		})
+	}
+	return nil
 }
 
 // Write starts a writer for one objective, unless one is already at work on
@@ -81,9 +113,38 @@ func (wr *Writers) Rewrite(w *workspace.Workspace, keepLessonID, why string) err
 // for the start; a failure is posted in the writer's thread, which the
 // objective's page shows.
 func (wr *Writers) Write(w *workspace.Workspace, o workspace.Objective, why string) {
+	wr.writeWaiting(w, o, why, wr.activeGate(w.ID))
+}
+
+func (wr *Writers) writeWaiting(w *workspace.Workspace, o workspace.Objective, why string, gate <-chan struct{}) {
 	t := workspace.WriterThread(o.ID)
 	msg := contextFor(w, t) + fmt.Sprintf("[app] Write for the objective “%s” (%s). %s", o.Title, o.ID, why)
-	if err := wr.agents.queue(w, t, prompt{text: msg}); err != nil {
+	if err := wr.agents.queueWaiting(w, t, prompt{text: msg}, gate); err != nil {
 		postFailure(w, t.String(), err.Error())
 	}
+}
+
+func (wr *Writers) setGate(wsID string, done chan struct{}) {
+	wr.mu.Lock()
+	defer wr.mu.Unlock()
+	select {
+	case <-done:
+		return
+	default:
+	}
+	wr.gates[wsID] = done
+}
+
+func (wr *Writers) clearGate(wsID string, done chan struct{}) {
+	wr.mu.Lock()
+	defer wr.mu.Unlock()
+	if wr.gates[wsID] == done {
+		delete(wr.gates, wsID)
+	}
+}
+
+func (wr *Writers) activeGate(wsID string) <-chan struct{} {
+	wr.mu.Lock()
+	defer wr.mu.Unlock()
+	return wr.gates[wsID]
 }

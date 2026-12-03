@@ -67,7 +67,6 @@ type Message struct {
 	Shown  string
 	Agent  string
 	Images []workspace.ChatImage // pictures the learner attached, shown and sent with the text
-	After  func()                // optional callback run once this turn completes without error or stop
 }
 
 // CLI opens a session with an agent's CLI. InstalledCLI opens the
@@ -94,18 +93,7 @@ func (ag *Agents) Send(w *workspace.Workspace, t workspace.Thread, m Message) {
 // for a caller that lets the learner try again. A CLI that fails to open
 // fails later, in the chat only.
 func (ag *Agents) TrySend(w *workspace.Workspace, t workspace.Thread, m Message) error {
-	item := workspace.ChatItem{Thread: t.String(), Role: m.Role, Text: m.Shown}
-	p := prompt{text: m.Agent, after: m.After}
-	for _, img := range m.Images {
-		item.Images = append(item.Images, img.Name)
-		p.images = append(p.images, agent.Image{Path: img.Path, MIMEType: img.MIMEType})
-	}
-	Post(w, item)
-	err := ag.queue(w, t, p)
-	if err != nil {
-		postFailure(w, t.String(), err.Error())
-	}
-	return err
+	return ag.trySend(w, t, m, nil)
 }
 
 // The UI learns which threads are busy, and how writers' sandbox checks go,
@@ -226,9 +214,26 @@ func (ag *Agents) SupersedeTurn(wsID string, t workspace.Thread) {
 	}
 }
 
+// trySend posts a message in a thread's chat and queues it for that thread's
+// agent, calling onDone once the turn finishes or is dropped.
+func (ag *Agents) trySend(w *workspace.Workspace, t workspace.Thread, m Message, onDone func()) error {
+	item := workspace.ChatItem{Thread: t.String(), Role: m.Role, Text: m.Shown}
+	p := prompt{text: m.Agent, onDone: onDone}
+	for _, img := range m.Images {
+		item.Images = append(item.Images, img.Name)
+		p.images = append(p.images, agent.Image{Path: img.Path, MIMEType: img.MIMEType})
+	}
+	Post(w, item)
+	err := ag.queue(w, t, p)
+	if err != nil {
+		postFailure(w, t.String(), err.Error())
+	}
+	return err
+}
+
 // endWriters stops every running writer for wsID, drops their MCP endpoints,
-// and returns the objective IDs that were being written so Rewrite can restart
-// requested writes (such as "Write it now") alongside cleared ones.
+// and returns the objective IDs that were being written so RewriteAfter can
+// restart requested writes (such as "Write it now") alongside cleared ones.
 func (ag *Agents) endWriters(wsID string) []string {
 	ag.mu.Lock()
 	var stopped []string
@@ -248,6 +253,12 @@ func (ag *Agents) endWriters(wsID string) []string {
 // background, and if it doesn't, one notice is posted in the thread's chat.
 // It fails only if too many messages are already waiting.
 func (ag *Agents) queue(w *workspace.Workspace, t workspace.Thread, msg prompt) error {
+	return ag.queueWaiting(w, t, msg, nil)
+}
+
+// queueWaiting is queue with an optional channel a newly started writer waits
+// on before opening its CLI.
+func (ag *Agents) queueWaiting(w *workspace.Workspace, t workspace.Thread, msg prompt, wait <-chan struct{}) error {
 	key := threadKey{w.ID, t.String()}
 	cfg := configOf(ag.settings.Load())
 	ag.mu.Lock()
@@ -263,7 +274,7 @@ func (ag *Agents) queue(w *workspace.Workspace, t workspace.Thread, msg prompt) 
 		ta = nil
 	}
 	if ta == nil {
-		ta = ag.start(w, t, cfg)
+		ta = ag.start(w, t, cfg, wait)
 	}
 	// Queued under ag.mu, so an agent that ends can't take a message after
 	// it has left the agents.
@@ -319,7 +330,7 @@ func (ag *Agents) endAll() {
 }
 
 // start starts a thread's agent. Call with ag.mu held.
-func (ag *Agents) start(w *workspace.Workspace, t workspace.Thread, cfg agentConfig) *threadAgent {
+func (ag *Agents) start(w *workspace.Workspace, t workspace.Thread, cfg agentConfig, wait <-chan struct{}) *threadAgent {
 	ctx, cancel := context.WithCancel(context.Background())
 	ta := &threadAgent{
 		key:    threadKey{w.ID, t.String()},
@@ -329,12 +340,11 @@ func (ag *Agents) start(w *workspace.Workspace, t workspace.Thread, cfg agentCon
 		queue:  make(chan prompt, 32),
 		cancel: cancel,
 		ready:  make(chan struct{}),
+		wait:   wait,
 	}
 	if t.Kind == workspace.WriterKind {
-		ta.started = time.Now()
 		ta.idle = ag.writerIdle
 		ta.watchCh = make(chan struct{}, 1)
-		go ag.watchWriter(ctx, w, ta)
 	}
 	ag.agents[ta.key] = ta
 	go ag.loop(ctx, w, ta)
@@ -357,7 +367,16 @@ func (ag *Agents) loop(ctx context.Context, w *workspace.Workspace, ta *threadAg
 		ag.mu.Lock()
 		ag.end(ta)
 		ag.mu.Unlock()
+		drainPrompts(ta.queue)
 	}()
+	if !waitForGate(ctx, ta.wait) {
+		return
+	}
+	if ta.thread.Kind == workspace.WriterKind {
+		// Safe without ag.mu: no CLI event or sandbox check can fire before open.
+		ta.started = time.Now()
+		go ag.watchWriter(ctx, w, ta)
+	}
 	cli, err := ag.open(ctx, w, ta, func(ev agent.Event) {
 		ta.alive()
 		ta.tr.handle(ev)
@@ -401,6 +420,7 @@ func (ag *Agents) loop(ctx context.Context, w *workspace.Workspace, ta *threadAg
 func (ag *Agents) runTurn(ctx context.Context, w *workspace.Workspace, ta *threadAgent, msg prompt) bool {
 	if ta.stopped.Swap(false) {
 		Post(w, workspace.ChatItem{Thread: ta.key.name, Role: workspace.RoleNotice, Text: "Stopped. Send a message to continue."})
+		msg.finish()
 		return ag.finishTurn(ta, cliRunning)
 	}
 	ta.tr.startTurn()
@@ -414,11 +434,9 @@ func (ag *Agents) runTurn(ctx context.Context, w *workspace.Workspace, ta *threa
 	if err == nil && !stopped && ctx.Err() == nil && ta.thread.Kind == workspace.WriterKind {
 		err = ag.finishWriterTurn(ctx, w, ta)
 	}
-	// Run After before marking the turn idle so replacement writers
-	// are queued before the UI (or tests) sees the plan thread idle.
-	if err == nil && !stopped && ctx.Err() == nil && msg.after != nil {
-		msg.after()
-	}
+	// Notify onDone before marking the turn idle so gated writers are released
+	// before the UI (or tests) sees the plan thread idle.
+	msg.finish()
 	state := cliRunning
 	if errors.Is(err, agent.ErrExited) {
 		state = cliExited
@@ -613,8 +631,9 @@ type threadAgent struct {
 	once    sync.Once   // close runs once
 	stopped atomic.Bool // the learner pressed Stop during the current turn
 
-	ready chan struct{} // closed once the CLI has opened, or failed to
-	cli   agent.Session // set before ready is closed; nil if it didn't open
+	ready chan struct{}   // closed once the CLI has opened, or failed to
+	cli   agent.Session   // set before ready is closed; nil if it didn't open
+	wait  <-chan struct{} // optional gate a writer waits on before opening its CLI
 
 	// Writer watchdog state (watchCh is nil for chat agents, which the learner watches and can stop).
 	watchCh   chan struct{} // buffered(1): wakes watchWriter on activity or check changes
@@ -692,7 +711,38 @@ func (ta *threadAgent) idleTime() time.Duration {
 type prompt struct {
 	text   string
 	images []agent.Image
-	after  func()
+	onDone func()
+}
+
+func (p prompt) finish() {
+	if p.onDone != nil {
+		p.onDone()
+	}
+}
+
+func drainPrompts(q <-chan prompt) {
+	for {
+		select {
+		case msg := <-q:
+			msg.finish()
+		default:
+			return
+		}
+	}
+}
+
+// waitForGate blocks until gate is closed or ctx is cancelled, reporting
+// whether the caller should proceed.
+func waitForGate(ctx context.Context, gate <-chan struct{}) bool {
+	if gate == nil {
+		return true
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-gate:
+		return ctx.Err() == nil
+	}
 }
 
 // threadKey names one thread of one workspace by the thread's name.

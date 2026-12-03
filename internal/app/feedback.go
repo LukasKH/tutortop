@@ -34,10 +34,10 @@ const (
 
 // sendFeedback tells the planning tutor what the learner thought of what
 // (`the exercise “…”`), so it updates their preferences. When fb.Regenerate is
-// set, the app clears already-written unsolved lessons (keeping keepLessonID)
-// and exercises and restarts their writers once the planning tutor finishes
-// updating NOTES.md. It fails if the tutor can't take the message, so the
-// learner can send it again.
+// set, the app immediately clears already-written unsolved lessons (keeping
+// keepLessonID) and exercises and queues replacement writers that wait for the
+// planning tutor to finish updating NOTES.md before starting. It fails without
+// clearing if the tutor can't take the message, so the learner can send it again.
 func sendFeedback(agents *threads.Agents, writers *threads.Writers, w *workspace.Workspace, what, keepLessonID string, fb Feedback) error {
 	said, err := fb.sentences(w.PriorKnowledge())
 	if err != nil {
@@ -45,30 +45,22 @@ func sendFeedback(agents *threads.Agents, writers *threads.Writers, w *workspace
 	}
 	shown := "Your feedback on " + what + ": " + said
 	rewriteNote := "Lessons and tasks written from now on follow them, so don't rewrite ones already written, and don't write lessons or tasks yourself."
-	var after func()
 	if fb.Regenerate {
 		shown += " Regenerating unsolved lessons and exercises."
 		rewriteNote = "Once you finish updating NOTES.md (and task_defaults), the app will regenerate already-written unsolved lessons and exercises for you, so don't write lessons or tasks yourself."
-		after = func() {
-			why := "The learner gave feedback and asked to regenerate unsolved lessons and exercises to match their updated preferences in NOTES.md."
-			if err := writers.Rewrite(w, keepLessonID, why); err != nil {
-				threads.Post(w, workspace.ChatItem{
-					Thread: workspace.PlanThread.String(),
-					Role:   workspace.RoleNotice,
-					Status: workspace.ChatFailed,
-					Text:   "Couldn't regenerate unsolved lessons and exercises: " + err.Error(),
-				})
-			}
-		}
 	}
-	return agents.TrySend(w, workspace.PlanThread, threads.Message{
+	msg := threads.Message{
 		Role:  workspace.RoleNotice,
 		Shown: shown,
 		Agent: fmt.Sprintf("[app] My feedback on %s: %s "+
 			"Turn it into my preferences: update NOTES.md with how I want lessons and exercises written (style, length, analogies), "+
 			"and update task_defaults if I want tasks of another size. %s Reply in one sentence at most.", what, said, rewriteNote),
-		After: after,
-	})
+	}
+	if !fb.Regenerate {
+		return agents.TrySend(w, workspace.PlanThread, msg)
+	}
+	why := "The learner gave feedback and asked to regenerate unsolved lessons and exercises to match their updated preferences in NOTES.md."
+	return writers.RewriteAfter(w, msg, keepLessonID, why)
 }
 
 // sentences is the feedback in the learner's words, one sentence per chip,

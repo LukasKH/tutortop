@@ -535,6 +535,180 @@ func TestFailedAgentIsReplaced(t *testing.T) {
 	}
 }
 
+// RewriteAfter marks replacement writers busy right away while waiting for the
+// planner turn: stopping or failing the planner releases the gate so cleared
+// objectives are still written, stopping one waiting writer drops only that
+// one, EndWorkspace cancels waiting writers, the writer watchdog pauses while
+// waiting, and Write during a pending rewrite waits for the planner too.
+func TestRewriteAfterGateLifecycle(t *testing.T) {
+	approve := func(t *testing.T, w *workspace.Workspace, ids ...string) {
+		t.Helper()
+		objs := make([]workspace.Objective, len(ids))
+		for i, id := range ids {
+			objs[i] = workspace.Objective{ID: id, Name: id, Title: id}
+		}
+		plan := workspace.Curriculum{Language: "go", Modules: []workspace.Module{{
+			ID:         "basics",
+			Title:      "Basics",
+			References: []workspace.Source{{Title: "Go docs", URL: "https://go.dev/doc/"}},
+			Objectives: objs,
+		}}}
+		if err := w.Propose(plan); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.ApproveProposal(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	drainWriters := func(t *testing.T, fake *heldAgents, want ...string) {
+		t.Helper()
+		got := map[string]bool{}
+		for range want {
+			turn := fake.next(t)
+			for _, id := range want {
+				if strings.Contains(turn.text, id) {
+					got[id] = true
+				}
+			}
+			turn.end(nil)
+		}
+		for _, id := range want {
+			if !got[id] {
+				t.Fatalf("writer %s did not start; started = %v", id, got)
+			}
+		}
+	}
+
+	t.Run("stop planner releases waiting writers", func(t *testing.T) {
+		ag, fake, w := newHeldAgents(t)
+		approve(t, w, "go.one", "go.two")
+		wr := NewWriters(ag)
+		w1, w2 := workspace.WriterThread("go.one"), workspace.WriterThread("go.two")
+
+		if err := wr.RewriteAfter(w, Message{Role: workspace.RoleNotice, Shown: "fb", Agent: "update notes"}, "", "regen"); err != nil {
+			t.Fatal(err)
+		}
+		fake.next(t)
+		if b, _, _ := ag.State(w.ID); !b[w1.String()] || !b[w2.String()] {
+			t.Fatalf("writers not immediately busy: %v", b)
+		}
+		if len(fake.turns) != 0 {
+			t.Fatal("writer started before planner finished")
+		}
+
+		ag.stop(w.ID, workspace.PlanThread.String())
+		drainWriters(t, fake, "go.one", "go.two")
+		eventually(t, "all threads idle", func() bool { b, _, _ := ag.State(w.ID); return len(b) == 0 })
+	})
+
+	t.Run("failed planner releases waiting writers", func(t *testing.T) {
+		ag, fake, w := newHeldAgents(t)
+		approve(t, w, "go.one", "go.two")
+		wr := NewWriters(ag)
+
+		if err := wr.RewriteAfter(w, Message{Role: workspace.RoleNotice, Shown: "fb", Agent: "update notes"}, "", "regen"); err != nil {
+			t.Fatal(err)
+		}
+		planTurn := fake.next(t)
+		planTurn.end(errors.New("planner exploded"))
+		drainWriters(t, fake, "go.one", "go.two")
+		eventually(t, "all threads idle", func() bool { b, _, _ := ag.State(w.ID); return len(b) == 0 })
+	})
+
+	t.Run("planner CLI open failure unblocks waiting writers", func(t *testing.T) {
+		ag, fake, w := newHeldAgents(t)
+		approve(t, w, "go.one")
+		wr := NewWriters(ag)
+		w1 := workspace.WriterThread("go.one")
+		fake.holdStart = make(chan struct{})
+		fake.startErr = errors.New("claude isn't installed")
+
+		if err := wr.RewriteAfter(w, Message{Role: workspace.RoleNotice, Shown: "fb", Agent: "update notes"}, "", "regen"); err != nil {
+			t.Fatal(err)
+		}
+		if b, _, _ := ag.State(w.ID); !b[w1.String()] {
+			t.Fatalf("writer not immediately busy: %v", b)
+		}
+		close(fake.holdStart)
+		eventually(t, "all threads idle after open failure", func() bool { b, _, _ := ag.State(w.ID); return len(b) == 0 })
+	})
+
+	t.Run("stopping one waiting writer and watchdog pause while waiting", func(t *testing.T) {
+		ag, fake, w := newHeldAgents(t)
+		ag.writerIdle = 50 * time.Millisecond
+		approve(t, w, "go.one", "go.two")
+		wr := NewWriters(ag)
+		w1, w2 := workspace.WriterThread("go.one"), workspace.WriterThread("go.two")
+
+		if err := wr.RewriteAfter(w, Message{Role: workspace.RoleNotice, Shown: "fb", Agent: "update notes"}, "", "regen"); err != nil {
+			t.Fatal(err)
+		}
+		planTurn := fake.next(t)
+
+		// Waiting longer than writerIdle must not trigger the writer watchdog.
+		time.Sleep(3 * ag.writerIdle)
+		if b, _, _ := ag.State(w.ID); !b[w1.String()] || !b[w2.String()] {
+			t.Fatalf("watchdog killed waiting writers: %v", b)
+		}
+
+		// Stop w1 while waiting; when planner completes, only w2 should start.
+		ag.stop(w.ID, w1.String())
+		if b, _, _ := ag.State(w.ID); b[w1.String()] || !b[w2.String()] {
+			t.Fatalf("after stopping w1: busy = %v", b)
+		}
+		ag.writerIdle = time.Minute
+		planTurn.end(nil)
+		drainWriters(t, fake, "go.two")
+		eventually(t, "all idle", func() bool { b, _, _ := ag.State(w.ID); return len(b) == 0 })
+		if len(fake.turns) != 0 {
+			t.Fatal("stopped writer w1 started unexpectedly")
+		}
+	})
+
+	t.Run("Write during pending rewrite waits for planner", func(t *testing.T) {
+		ag, fake, w := newHeldAgents(t)
+		approve(t, w, "go.one", "go.two", "go.three")
+		wr := NewWriters(ag)
+		w3 := workspace.WriterThread("go.three")
+
+		if err := wr.RewriteAfter(w, Message{Role: workspace.RoleNotice, Shown: "fb", Agent: "update notes"}, "", "regen"); err != nil {
+			t.Fatal(err)
+		}
+		planTurn := fake.next(t)
+
+		// Requesting a 3rd objective ("Write it now") while the planner is updating
+		// NOTES.md marks it busy immediately but waits for the planner too.
+		wr.Write(w, workspace.Objective{ID: "go.three", Title: "Three"}, "write now")
+		if b, _, _ := ag.State(w.ID); !b[w3.String()] {
+			t.Fatalf("go.three not immediately busy: %v", b)
+		}
+		if len(fake.turns) != 0 {
+			t.Fatal("go.three started before planner finished")
+		}
+
+		planTurn.end(nil)
+		drainWriters(t, fake, "go.one", "go.two", "go.three")
+		eventually(t, "all idle", func() bool { b, _, _ := ag.State(w.ID); return len(b) == 0 })
+	})
+
+	t.Run("EndWorkspace cancels waiting writers without starting CLIs", func(t *testing.T) {
+		ag, fake, w := newHeldAgents(t)
+		approve(t, w, "go.one", "go.two")
+		wr := NewWriters(ag)
+
+		if err := wr.RewriteAfter(w, Message{Role: workspace.RoleNotice, Shown: "fb", Agent: "update notes"}, "", "regen"); err != nil {
+			t.Fatal(err)
+		}
+		fake.next(t)
+		ag.EndWorkspace(w.ID)
+		eventually(t, "all idle", func() bool { b, _, _ := ag.State(w.ID); return len(b) == 0 })
+		if len(fake.turns) != 0 {
+			t.Fatal("writer started after workspace ended")
+		}
+	})
+}
+
 // newHeldAgents is a workspace's thread agents whose turns last until the
 // test ends them.
 func newHeldAgents(t *testing.T) (*Agents, *heldAgents, *workspace.Workspace) {
