@@ -64,6 +64,43 @@ func (p Prefs) binary(provider agent.Provider) string {
 	return cmp.Or(p.Agents[string(provider.ID)].Path, provider.Binary)
 }
 
+// clean checks p before it's saved, drops entries for unknown agents and
+// cleans its paths.
+func (p *Prefs) clean() error {
+	if !knownProvider(p.Provider) {
+		return fmt.Errorf("unknown agent %q", p.Provider)
+	}
+	if !p.SyncMode.valid() {
+		return fmt.Errorf("unknown sync mode %q", p.SyncMode)
+	}
+	for id := range p.Models {
+		if !knownProvider(id) {
+			delete(p.Models, id)
+		}
+	}
+	for id, a := range p.Agents {
+		switch {
+		case !knownProvider(id) || a == (AgentSetup{}):
+			delete(p.Agents, id)
+		case a.Off && id == p.Provider:
+			return fmt.Errorf("the tutor's agent can't be turned off; choose another agent first")
+		case a.Path != "" && !filepath.IsAbs(a.Path):
+			return fmt.Errorf("the agent's CLI needs a full path, not %q", a.Path)
+		case a.Path != "":
+			a.Path = filepath.Clean(a.Path)
+			p.Agents[id] = a
+		}
+	}
+	if p.WorkspacesFolder == "" {
+		return nil
+	}
+	if !filepath.IsAbs(p.WorkspacesFolder) {
+		return fmt.Errorf("the workspaces folder needs a full path, not %q", p.WorkspacesFolder)
+	}
+	p.WorkspacesFolder = filepath.Clean(p.WorkspacesFolder)
+	return nil
+}
+
 // ModelChoice is an agent's model and reasoning effort. Empty fields use the
 // agent's own defaults.
 type ModelChoice struct {
@@ -113,35 +150,10 @@ func (s *Store) Load() Prefs {
 
 // Save checks and stores the settings, creating a chosen workspaces folder.
 func (s *Store) Save(p Prefs) error {
-	if !knownProvider(p.Provider) {
-		return fmt.Errorf("unknown agent %q", p.Provider)
-	}
-	if !p.SyncMode.valid() {
-		return fmt.Errorf("unknown sync mode %q", p.SyncMode)
-	}
-	for id := range p.Models {
-		if !knownProvider(id) {
-			delete(p.Models, id)
-		}
-	}
-	for id, a := range p.Agents {
-		switch {
-		case !knownProvider(id) || a == (AgentSetup{}):
-			delete(p.Agents, id)
-		case a.Off && id == p.Provider:
-			return fmt.Errorf("the tutor's agent can't be turned off; choose another agent first")
-		case a.Path != "" && !filepath.IsAbs(a.Path):
-			return fmt.Errorf("the agent's CLI needs a full path, not %q", a.Path)
-		case a.Path != "":
-			a.Path = filepath.Clean(a.Path)
-			p.Agents[id] = a
-		}
+	if err := p.clean(); err != nil {
+		return err
 	}
 	if p.WorkspacesFolder != "" {
-		if !filepath.IsAbs(p.WorkspacesFolder) {
-			return fmt.Errorf("the workspaces folder needs a full path, not %q", p.WorkspacesFolder)
-		}
-		p.WorkspacesFolder = filepath.Clean(p.WorkspacesFolder)
 		if err := os.MkdirAll(p.WorkspacesFolder, 0o755); err != nil {
 			return fmt.Errorf("can't use %s for workspaces: %w", p.WorkspacesFolder, err)
 		}
