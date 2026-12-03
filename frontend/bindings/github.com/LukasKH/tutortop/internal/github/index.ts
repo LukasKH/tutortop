@@ -7,7 +7,6 @@ export {
 };
 
 export {
-    ConflictChoice,
     SyncState
 } from "./models.js";
 

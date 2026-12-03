@@ -2,15 +2,20 @@ package github
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/LukasKH/tutortop/internal/decode"
+	"github.com/LukasKH/tutortop/internal/workspace"
 )
 
 const (
@@ -23,52 +28,19 @@ type RemoteWorkspace struct {
 	Repo        string    `json:"repo"`        // owner/name
 	WorkspaceID string    `json:"workspaceId"` // local folder name, e.g. "learn-go"
 	Title       string    `json:"title"`
-	CloneURL    string    `json:"cloneUrl"`
-	HTMLURL     string    `json:"htmlUrl"`
 	UpdatedAt   time.Time `json:"updatedAt"`
+
+	cloneURL string
+	htmlURL  string
 }
 
-type apiClient struct {
-	http          *http.Client
-	webBase       string
-	apiBase       string
-	clientIDValue string        // overrides env/default in tests
-	pollInterval  time.Duration // overrides GitHub's interval in tests
+type apiStatusError struct {
+	Status  int
+	Message string
 }
 
-func newAPIClient() *apiClient {
-	return &apiClient{
-		http:    &http.Client{Timeout: 20 * time.Second},
-		webBase: defaultWebBase,
-		apiBase: defaultAPIBase,
-	}
-}
-
-func (c *apiClient) clientID() string {
-	if c.clientIDValue != "" {
-		return c.clientIDValue
-	}
-	if v := strings.TrimSpace(os.Getenv("TUTORTOP_GITHUB_CLIENT_ID")); v != "" {
-		return v
-	}
-	return defaultClientID
-}
-
-func (c *apiClient) currentUser(ctx context.Context, token string) (string, error) {
-	req, err := c.newAPIRequest(ctx, http.MethodGet, "/user", token, nil)
-	if err != nil {
-		return "", err
-	}
-	var user struct {
-		Login string `json:"login"`
-	}
-	if err := c.doJSON(req, &user); err != nil {
-		return "", err
-	}
-	if user.Login == "" {
-		return "", errors.New("GitHub returned an empty username")
-	}
-	return user.Login, nil
+func (e *apiStatusError) Error() string {
+	return fmt.Sprintf("GitHub API returned %d: %s", e.Status, e.Message)
 }
 
 type ghRepo struct {
@@ -82,8 +54,55 @@ type ghRepo struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+func (r ghRepo) toRemote(wsID string) RemoteWorkspace {
+	return RemoteWorkspace{
+		Repo:        r.FullName,
+		WorkspaceID: wsID,
+		Title:       cmp.Or(strings.TrimSpace(r.Description), wsID),
+		UpdatedAt:   r.UpdatedAt,
+		cloneURL:    r.CloneURL,
+		htmlURL:     r.HTMLURL,
+	}
+}
+
+type apiClient struct {
+	http          *http.Client
+	webBase       string
+	apiBase       string
+	clientIDValue string // overrides env/default in tests
+}
+
+func newAPIClient() *apiClient {
+	return &apiClient{
+		http:    &http.Client{Timeout: 20 * time.Second},
+		webBase: defaultWebBase,
+		apiBase: defaultAPIBase,
+	}
+}
+
+func (c *apiClient) clientID() string {
+	return cmp.Or(c.clientIDValue, strings.TrimSpace(os.Getenv("TUTORTOP_GITHUB_CLIENT_ID")), defaultClientID)
+}
+
+func (c *apiClient) currentUser(ctx context.Context, token string) (string, error) {
+	req, err := c.newAPIRequest(ctx, http.MethodGet, "/user", token, nil)
+	if err != nil {
+		return "", err
+	}
+	user, err := doJSON[struct {
+		Login string `json:"login"`
+	}](c, req)
+	if err != nil {
+		return "", err
+	}
+	if user.Login == "" {
+		return "", errors.New("GitHub returned an empty username")
+	}
+	return user.Login, nil
+}
+
 // ensureRepo creates a private repository tutortop-<wsID> (or adopts an
-// existing one owned by owner) and tags it with workspaceTopic.
+// existing private one owned by owner) and tags it with workspaceTopic.
 func (c *apiClient) ensureRepo(ctx context.Context, token, owner, wsID, title string) (ghRepo, error) {
 	repoName := repoPrefix + wsID
 	payload := map[string]any{
@@ -96,11 +115,16 @@ func (c *apiClient) ensureRepo(ctx context.Context, token, owner, wsID, title st
 	if err != nil {
 		return ghRepo{}, err
 	}
-	var repo ghRepo
-	err = c.doJSON(req, &repo)
+	repo, err := doJSON[ghRepo](c, req)
 	if statusErr, ok := errors.AsType[*apiStatusError](err); ok && statusErr.Status == http.StatusUnprocessableEntity {
-		// Repository already exists under this account: fetch and adopt it.
-		repo, err = c.getRepo(ctx, token, owner, repoName)
+		existing, getErr := c.getRepo(ctx, token, owner, repoName)
+		if getErr == nil {
+			if !existing.Private {
+				return ghRepo{}, fmt.Errorf("GitHub repository %s already exists and is public; Tutortop only syncs to private repositories", existing.FullName)
+			}
+			repo, err = existing, nil
+		}
+		// If getRepo failed (e.g. 404 because 422 was a bad description), keep the original 422 error.
 	}
 	if err != nil {
 		return ghRepo{}, fmt.Errorf("creating GitHub repository %s: %w", repoName, err)
@@ -116,8 +140,7 @@ func (c *apiClient) getRepo(ctx context.Context, token, owner, name string) (ghR
 	if err != nil {
 		return ghRepo{}, err
 	}
-	var repo ghRepo
-	return repo, c.doJSON(req, &repo)
+	return doJSON[ghRepo](c, req)
 }
 
 func (c *apiClient) tagRepo(ctx context.Context, token, fullName string, existing []string) error {
@@ -129,11 +152,12 @@ func (c *apiClient) tagRepo(ctx context.Context, token, fullName string, existin
 	if err != nil {
 		return err
 	}
-	return c.doJSON(req, nil)
+	_, err = doJSON[struct{}](c, req)
+	return err
 }
 
-// listWorkspaceRepos lists private and public repositories owned by the signed-in
-// user that carry the tutortop-workspace topic.
+// listWorkspaceRepos lists repositories owned by the signed-in user that carry
+// the tutortop-workspace topic.
 func (c *apiClient) listWorkspaceRepos(ctx context.Context, token string) ([]RemoteWorkspace, error) {
 	out := []RemoteWorkspace{}
 	for page := 1; page <= 10; page++ {
@@ -142,8 +166,8 @@ func (c *apiClient) listWorkspaceRepos(ctx context.Context, token string) ([]Rem
 		if err != nil {
 			return nil, err
 		}
-		var batch []ghRepo
-		if err := c.doJSON(req, &batch); err != nil {
+		batch, err := doJSON[[]ghRepo](c, req)
+		if err != nil {
 			return nil, err
 		}
 		for _, r := range batch {
@@ -151,17 +175,10 @@ func (c *apiClient) listWorkspaceRepos(ctx context.Context, token string) ([]Rem
 				continue
 			}
 			wsID := strings.TrimPrefix(r.Name, repoPrefix)
-			if !validWorkspaceID(wsID) {
+			if !workspace.ValidName(wsID) {
 				continue
 			}
-			out = append(out, RemoteWorkspace{
-				Repo:        r.FullName,
-				WorkspaceID: wsID,
-				Title:       firstNonEmpty(strings.TrimSpace(r.Description), wsID),
-				CloneURL:    r.CloneURL,
-				HTMLURL:     r.HTMLURL,
-				UpdatedAt:   r.UpdatedAt,
-			})
+			out = append(out, r.toRemote(wsID))
 		}
 		if len(batch) < 100 {
 			break
@@ -171,15 +188,13 @@ func (c *apiClient) listWorkspaceRepos(ctx context.Context, token string) ([]Rem
 }
 
 func (c *apiClient) newAPIRequest(ctx context.Context, method, path, token string, body any) (*http.Request, error) {
-	var reader *bytes.Reader
+	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return nil, err
 		}
 		reader = bytes.NewReader(b)
-	} else {
-		reader = bytes.NewReader(nil)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.apiBase+path, reader)
 	if err != nil {
@@ -197,6 +212,32 @@ func (c *apiClient) newAPIRequest(ctx context.Context, method, path, token strin
 	return req, nil
 }
 
-func validWorkspaceID(id string) bool {
-	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, `/\`)
+func doJSON[T any](c *apiClient, req *http.Request) (T, error) {
+	var zero T
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return zero, err
+	}
+	defer func() { _ = resp.Body.Close() }() // read only
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return zero, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return zero, ErrAuthExpired
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		apiErr, decodeErr := decode.JSON[struct {
+			Message string `json:"message"`
+		}](body)
+		msg := strings.TrimSpace(string(body))
+		if decodeErr == nil {
+			msg = cmp.Or(apiErr.Message, msg)
+		}
+		return zero, &apiStatusError{Status: resp.StatusCode, Message: msg}
+	}
+	if len(body) == 0 {
+		return zero, nil
+	}
+	return decode.JSON[T](body)
 }

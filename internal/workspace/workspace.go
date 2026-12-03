@@ -23,17 +23,35 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LukasKH/tutortop/internal/atomicfile"
-	"github.com/LukasKH/tutortop/internal/subproc"
 	"github.com/adrg/xdg"
+)
+
+// ChangeKind classifies a workspace change reported through Store.OnChange.
+type ChangeKind int
+
+const (
+	ChangeCommitted ChangeKind = iota // a milestone commit or progress record
+	ChangeEdited                      // an in-progress edit (work file save/reset, run, hint)
+	ChangeDeleted                     // workspace is about to be deleted locally
+)
+
+const (
+	// localGitignore keeps machine-local agent sessions out of git.
+	localGitignore = "local.json"
+	// privateGitignore keeps per-run check output out of git so it doesn't
+	// churn history or conflict when syncing across machines.
+	privateGitignore = "tasks/*/last_run.json"
+	// gitAttributes lets git merge append-only progress logs from two machines
+	// without conflict markers.
+	gitAttributes = ".tutortop/attempts.jsonl merge=union"
 )
 
 type Store struct {
@@ -42,7 +60,8 @@ type Store struct {
 	// folder, migrated into each workspace's .tutortop/private/ at startup.
 	LegacyPrivateRoot string
 
-	locks sync.Map // workspace id -> *wsState, shared by every Open of that id
+	locks    sync.Map // workspace id -> *wsState, shared by every Open of that id
+	onChange atomic.Pointer[func(wsID string, kind ChangeKind)]
 }
 
 type wsState struct {
@@ -54,6 +73,16 @@ type wsState struct {
 // MigratePrivate can move existing workspaces' files into them on startup.
 func NewStore(root string) *Store {
 	return &Store{Root: root, LegacyPrivateRoot: filepath.Join(xdg.DataHome, "tutortop", "private")}
+}
+
+// OnChange registers a callback fired when a workspace commits a milestone,
+// saves in-progress edits, or is about to be deleted locally.
+func (s *Store) OnChange(fn func(wsID string, kind ChangeKind)) {
+	if fn == nil {
+		s.onChange.Store(nil)
+		return
+	}
+	s.onChange.Store(&fn)
 }
 
 // DefaultRoot is ~/Tutortop, the workspaces folder unless the learner picks another.
@@ -113,8 +142,8 @@ func (s *Store) Create(title, provider string) (*Workspace, error) {
 	if err := w.saveLocal(localState{Provider: provider}); err != nil {
 		return nil, err
 	}
-	_ = os.WriteFile(filepath.Join(w.Dir, ".gitignore"), []byte(".tutortop/chat/\n"), 0o644)
-	_ = w.ensureGitAttributes()
+	_ = ensureLines(filepath.Join(w.Dir, ".gitignore"), ".tutortop/chat/") // best effort; workspace works without git
+	_ = w.ensureGitAttributes()                                            // best effort; workspace works without git
 	w.git("init", "-q")
 	w.Commit("Create workspace")
 	return w, nil
@@ -142,6 +171,9 @@ func (s *Store) Delete(id string) error {
 	if err != nil {
 		return fmt.Errorf("workspace %s not found", id)
 	}
+	// Notify listeners (such as GitHub sync) before acquiring w.mu and removing
+	// files so they can read origin metadata and cancel pending timers cleanly.
+	s.notify(id, ChangeDeleted)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	err = os.RemoveAll(w.Dir)
@@ -151,8 +183,14 @@ func (s *Store) Delete(id string) error {
 	return err
 }
 
+func (s *Store) notify(wsID string, kind ChangeKind) {
+	if fn := s.onChange.Load(); fn != nil {
+		(*fn)(wsID, kind)
+	}
+}
+
 func (s *Store) open(id string) (*Workspace, error) {
-	if !validName(id) {
+	if !ValidName(id) {
 		return nil, fmt.Errorf("invalid workspace id %q", id)
 	}
 	w := s.workspace(id)
@@ -180,7 +218,7 @@ func (s *Store) needsMigration(w *Workspace) bool {
 func (s *Store) workspace(id string) *Workspace {
 	v, _ := s.locks.LoadOrStore(id, &wsState{gen: 1})
 	st := v.(*wsState)
-	return &Workspace{ID: id, Dir: filepath.Join(s.Root, id), mu: &st.mu, state: st}
+	return &Workspace{ID: id, Dir: filepath.Join(s.Root, id), mu: &st.mu, state: st, store: s}
 }
 
 type Summary struct {
@@ -221,6 +259,7 @@ type Workspace struct {
 	// the same id, since Store.Open returns a fresh value each time.
 	mu    *sync.Mutex
 	state *wsState
+	store *Store
 }
 
 // ErrStaleWriter is returned when a writer stopped during regeneration tries
@@ -318,6 +357,10 @@ func (w *Workspace) Commit(msg string) {
 func (w *Workspace) EnsureSyncFiles() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.ensureSyncFilesLocked()
+}
+
+func (w *Workspace) ensureSyncFilesLocked() error {
 	if err := w.ensureLocalGitignore(); err != nil {
 		return err
 	}
@@ -340,19 +383,8 @@ func (w *Workspace) private(parts ...string) string {
 	return w.path(append([]string{".tutortop", "private"}, parts...)...)
 }
 
-const (
-	// localGitignore keeps machine-local agent sessions out of git.
-	localGitignore = "local.json\n"
-	// privateGitignore keeps per-run check output out of git so it doesn't
-	// churn history or conflict when syncing across machines.
-	privateGitignore = "tasks/*/last_run.json\n"
-	// gitAttributes lets git merge append-only progress logs from two machines
-	// without conflict markers.
-	gitAttributes = ".tutortop/attempts.jsonl merge=union\n"
-)
-
 func (w *Workspace) ensureLocalGitignore() error {
-	return ensureFileContent(w.path(".tutortop", ".gitignore"), localGitignore)
+	return ensureLines(w.path(".tutortop", ".gitignore"), localGitignore)
 }
 
 // ensurePrivateGitignore writes .tutortop/private/.gitignore atomically
@@ -363,18 +395,45 @@ func (w *Workspace) ensurePrivateGitignore() error {
 	} else if err != nil {
 		return err
 	}
-	return ensureFileContent(w.private(".gitignore"), privateGitignore)
+	return ensureLines(w.private(".gitignore"), privateGitignore)
 }
 
 func (w *Workspace) ensureGitAttributes() error {
-	return ensureFileContent(w.path(".gitattributes"), gitAttributes)
+	return ensureLines(w.path(".gitattributes"), gitAttributes)
 }
 
-func ensureFileContent(path, want string) error {
-	if b, err := os.ReadFile(path); err == nil && string(b) == want {
+// ensureLines checks that every required line is present in path (tolerating
+// Windows CRLF endings and preserving extra user lines), appending any missing
+// lines atomically.
+func ensureLines(path string, required ...string) error {
+	existing, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	normalized := strings.ReplaceAll(string(existing), "\r\n", "\n")
+	present := map[string]bool{}
+	for line := range strings.Lines(normalized) {
+		present[strings.TrimSpace(line)] = true
+	}
+	var missing []string
+	for _, want := range required {
+		if !present[want] {
+			missing = append(missing, want)
+		}
+	}
+	if len(missing) == 0 {
 		return nil
 	}
-	return atomicfile.Write(path, []byte(want))
+	var b strings.Builder
+	b.WriteString(normalized)
+	if len(normalized) > 0 && !strings.HasSuffix(normalized, "\n") {
+		b.WriteByte('\n')
+	}
+	for _, line := range missing {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return atomicfile.Write(path, []byte(b.String()))
 }
 
 // loadLocal reads machine-local provider and resume ids from .tutortop/local.json,
@@ -388,7 +447,10 @@ func (w *Workspace) loadLocal() localState {
 	if !errors.Is(err, os.ErrNotExist) {
 		return localState{}
 	}
-	legacy, _ := readJSON[localState](w.path(".tutortop", "workspace.json"))
+	legacy, err := readJSON[localState](w.path(".tutortop", "workspace.json"))
+	if err != nil {
+		return localState{} // missing or unreadable workspace.json leaves local state empty
+	}
 	return legacy
 }
 
@@ -409,27 +471,40 @@ func (w *Workspace) updateLocal(change func(ls *localState) bool) error {
 	return w.saveLocal(ls)
 }
 
-// migrateLegacyLocal moves provider/sessions from an older workspace.json into
-// .tutortop/local.json and rewrites workspace.json without them. Caller holds w.mu.
-func (w *Workspace) migrateLegacyLocal() error {
+// preserveLegacyLocal copies provider/sessions from an older workspace.json
+// into .tutortop/local.json if local.json does not exist yet. Caller holds w.mu.
+func (w *Workspace) preserveLegacyLocal() (hadLegacy bool, err error) {
 	legacy, err := readJSON[localState](w.path(".tutortop", "workspace.json"))
 	if err != nil || (legacy.Provider == "" && len(legacy.ResumeIDs) == 0) {
-		return nil
+		return false, nil
 	}
 	if _, err := os.Stat(w.path(".tutortop", "local.json")); errors.Is(err, os.ErrNotExist) {
 		if err := w.saveLocal(legacy); err != nil {
-			return err
+			return true, err
 		}
+	}
+	return true, nil
+}
+
+// migrateLegacyLocal moves provider/sessions from an older workspace.json into
+// .tutortop/local.json and rewrites workspace.json without them. Caller holds w.mu.
+func (w *Workspace) migrateLegacyLocal() error {
+	hadLegacy, err := w.preserveLegacyLocal()
+	if err != nil || !hadLegacy {
+		return err
 	}
 	meta, err := readJSON[Meta](w.path(".tutortop", "workspace.json"))
 	if err != nil {
 		return err
 	}
 	w.Meta = meta
-	return w.saveMeta()
+	return writeJSON(w.path(".tutortop", "workspace.json"), w.Meta)
 }
 
 func (w *Workspace) saveMeta() error {
+	if _, err := w.preserveLegacyLocal(); err != nil {
+		return err
+	}
 	return writeJSON(w.path(".tutortop", "workspace.json"), w.Meta)
 }
 
@@ -452,6 +527,13 @@ func (w *Workspace) updateMeta(change func(m *Meta) bool) error {
 
 // commit is Commit for callers that already hold w.mu.
 func (w *Workspace) commit(msg string) {
+	w.commitSilent(msg)
+	w.notify(ChangeCommitted)
+}
+
+// commitSilent commits without notifying Store.OnChange (used by remote sync
+// so committing before a push does not schedule another sync). Caller holds w.mu.
+func (w *Workspace) commitSilent(msg string) {
 	if err := w.ensureLocalGitignore(); err != nil {
 		return
 	}
@@ -459,17 +541,13 @@ func (w *Workspace) commit(msg string) {
 		return // don't risk staging last_run.json without its ignore rule
 	}
 	w.git("add", "-A")
-	w.git("-c", "user.name=Tutortop", "-c", "user.email=tutortop@localhost", "commit", "-q", "-m", msg)
+	w.git("-c", "user.name=Tutortop", "-c", "user.email=tutortop@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", msg)
 }
 
-func (w *Workspace) git(args ...string) {
-	cmd := exec.Command("git", args...)
-	subproc.HideWindow(cmd)
-	cmd.Dir = w.Dir
-	// The workspace is its own repo. Variables like GIT_DIR and GIT_INDEX_FILE,
-	// which git sets for hooks, would point the commands at another one.
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
-	_ = cmd.Run() // git is a convenience; the app works without it
+func (w *Workspace) notify(kind ChangeKind) {
+	if w.store != nil {
+		w.store.notify(w.ID, kind)
+	}
 }
 
 // saveDoc stores the learner's own edit of a top-level markdown file and
@@ -488,10 +566,14 @@ func (w *Workspace) saveDoc(name, text, msg string) (bool, error) {
 	return true, nil
 }
 
-// validName reports whether s can name a workspace, task or chat thread: a
+// ValidName reports whether s can name a workspace, task or chat thread: a
 // single path element that isn't "." or "..".
-func validName(s string) bool {
+func ValidName(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, `/\`)
+}
+
+func validName(s string) bool {
+	return ValidName(s)
 }
 
 // slugify turns a title into a file-name-safe slug for an id.

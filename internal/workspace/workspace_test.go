@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LukasKH/tutortop/internal/sandbox"
 	"github.com/LukasKH/tutortop/internal/workspace"
@@ -345,5 +346,54 @@ func TestSyncFilesKeepLocalStateOutOfGit(t *testing.T) {
 	}
 	if strings.Contains(string(wsBytes), "legacy-id") || strings.Contains(string(wsBytes), `"sessions"`) {
 		t.Errorf("workspace.json still holds legacy session fields: %s", wsBytes)
+	}
+
+	// Updating Meta (e.g. SetIcon) on an unmigrated legacy workspace must also
+	// preserve legacy provider/sessions instead of erasing them.
+	_ = os.Remove(filepath.Join(w.Dir, ".tutortop", "local.json"))
+	if err := os.WriteFile(filepath.Join(w.Dir, ".tutortop", "workspace.json"), []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SetIcon("go"); err != nil {
+		t.Fatalf("SetIcon: %v", err)
+	}
+	got, err = w.UseProvider("codex")
+	if err != nil || got[workspace.PlanThread.String()] != "legacy-id" {
+		t.Errorf("SetIcon lost legacy sessions: %v, %v", got, err)
+	}
+
+	// User-added .gitattributes rules and CRLF endings are preserved.
+	customAttrs := "*.png binary\r\n.tutortop/attempts.jsonl merge=union\r\n"
+	if err := os.WriteFile(filepath.Join(w.Dir, ".gitattributes"), []byte(customAttrs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.EnsureSyncFiles(); err != nil {
+		t.Fatal(err)
+	}
+	attrs, err = os.ReadFile(filepath.Join(w.Dir, ".gitattributes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(attrs), "*.png binary") {
+		t.Errorf("EnsureSyncFiles clobbered custom .gitattributes: %q", attrs)
+	}
+}
+
+// Attempts returns entries sorted chronologically by At so git merge=union
+// appending lines out of order never alters first-answer quiz scoring.
+func TestAttemptsSortedChronologically(t *testing.T) {
+	w := newWorkspace(t)
+	later := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
+	earlier := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	// Write later first to simulate out-of-order merge=union hunks.
+	record(t, w, workspace.Attempt{LessonID: "0001-a", Kind: workspace.AttemptQuiz, Question: 0, Choice: 2, Passed: 0, At: later})
+	record(t, w, workspace.Attempt{LessonID: "0001-a", Kind: workspace.AttemptQuiz, Question: 0, Choice: 1, Passed: 1, At: earlier})
+
+	attempts, err := w.Attempts()
+	if err != nil || len(attempts) != 2 {
+		t.Fatalf("Attempts() = %+v, %v", attempts, err)
+	}
+	if attempts[0].Choice != 1 || attempts[1].Choice != 2 {
+		t.Errorf("Attempts order = [%d, %d], want chronological [1, 2]", attempts[0].Choice, attempts[1].Choice)
 	}
 }

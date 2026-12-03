@@ -112,7 +112,7 @@ func (f *fakeGitHub) handleAccessToken(w http.ResponseWriter) {
 		writeJSON(w, http.StatusOK, map[string]any{"error": "authorization_pending"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"access_token": f.validToken})
+	writeJSON(w, http.StatusOK, map[string]any{"access_token": f.validToken, "token_type": "bearer"})
 }
 
 func (f *fakeGitHub) handleCreateRepo(w http.ResponseWriter, r *http.Request) {
@@ -224,11 +224,14 @@ func newTestDevice(t *testing.T, fg *fakeGitHub, mode settings.SyncMode) (*Servi
 	svc.api.webBase = fg.srv.URL
 	svc.api.apiBase = fg.srv.URL
 	svc.api.clientIDValue = "test-client-id"
-	svc.api.pollInterval = 10 * time.Millisecond
 	svc.milestoneDelay = 20 * time.Millisecond
 	svc.inactivityDelay = 50 * time.Millisecond
 	svc.idlePullEvery = time.Hour
 	svc.shutdownTimeout = 10 * time.Second
+	wsStore.OnChange(func(wsID string, kind workspace.ChangeKind) {
+		HandleWorkspaceChange(svc, wsID, kind)
+	})
+	t.Cleanup(func() { _ = svc.ServiceShutdown() })
 	return svc, wsStore, setStore, browser, busy
 }
 
@@ -246,7 +249,7 @@ func TestDeviceFlowSignInAndOut(t *testing.T) {
 	svc, _, setStore, browser, _ := newTestDevice(t, fg, settings.SyncOff)
 	ctx := context.Background()
 
-	acct, err := svc.Account(ctx)
+	acct, err := svc.Account()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +291,7 @@ func TestDeviceFlowSignInAndOut(t *testing.T) {
 	if err := svc.SignOut(); err != nil {
 		t.Fatal(err)
 	}
-	acct, err = svc.Account(ctx)
+	acct, err = svc.Account()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +306,6 @@ func TestMultiDeviceSyncAndUnionMerge(t *testing.T) {
 	svcB, storeB, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
 	ctx := context.Background()
 
-	// PC #1 creates a workspace and links it to GitHub.
 	wA, err := storeA.Create("Learn Go", "claude")
 	if err != nil {
 		t.Fatal(err)
@@ -316,7 +318,6 @@ func TestMultiDeviceSyncAndUnionMerge(t *testing.T) {
 		t.Fatalf("State after LinkWorkspace = %q, want synced", st.State)
 	}
 
-	// PC #2 sees it under RemoteWorkspaces and downloads it.
 	remotes, err := svcB.RemoteWorkspaces(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -336,8 +337,6 @@ func TestMultiDeviceSyncAndUnionMerge(t *testing.T) {
 		t.Fatalf("open downloaded workspace: %v", err)
 	}
 
-	// Both PC #1 and PC #2 record different attempts offline (diverged commits
-	// touching the end of .tutortop/attempts.jsonl).
 	if err := wA.RecordAttempt(workspace.Attempt{TaskID: "0001-a", Kind: workspace.AttemptSubmit, Status: sandbox.StatusPassed}); err != nil {
 		t.Fatal(err)
 	}
@@ -348,8 +347,6 @@ func TestMultiDeviceSyncAndUnionMerge(t *testing.T) {
 	}
 	wB.Commit("PC B attempt")
 
-	// PC #1 pushes first, then PC #2 syncs (must union-merge cleanly without conflict),
-	// then PC #1 pulls PC #2's merged commit.
 	if _, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil {
 		t.Fatalf("PC A sync: %v", err)
 	}
@@ -396,22 +393,18 @@ func TestConflictDetectionAndResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Edit the same file differently on both PCs.
 	if _, err := wA.SaveNotes("notes from A"); err != nil {
 		t.Fatal(err)
 	}
-	wA.Commit("A notes")
 	if _, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil {
 		t.Fatal(err)
 	}
-
 	if _, err := wB.SaveNotes("notes from B"); err != nil {
 		t.Fatal(err)
 	}
-	wB.Commit("B notes")
 
 	st, err := svcB.SyncWorkspace(ctx, wB.ID)
-	if !errors.Is(err, ErrConflict) {
+	if !errors.Is(err, workspace.ErrConflict) {
 		t.Fatalf("SyncWorkspace err = %v, want ErrConflict", err)
 	}
 	if st.State != StateConflict {
@@ -420,13 +413,11 @@ func TestConflictDetectionAndResolution(t *testing.T) {
 	if len(st.Conflicts) == 0 || st.Conflicts[0] != "NOTES.md" {
 		t.Errorf("Conflicts = %v, want [NOTES.md]", st.Conflicts)
 	}
-	// Working tree must remain clean (no conflict markers left behind).
 	if got := wB.ReadDoc("NOTES.md"); strings.Contains(got, "<<<<<<<") {
 		t.Errorf("NOTES.md contains conflict markers: %q", got)
 	}
 
-	// Resolve by keeping local (PC B), then verify PC A pulls PC B's notes.
-	st, err = svcB.ResolveConflict(ctx, wB.ID, ConflictKeepLocal)
+	st, err = svcB.ResolveConflict(ctx, wB.ID, workspace.ConflictKeepLocal)
 	if err != nil || st.State != StateSynced {
 		t.Fatalf("ResolveConflict(keep local) = %+v, %v", st, err)
 	}
@@ -437,30 +428,30 @@ func TestConflictDetectionAndResolution(t *testing.T) {
 		t.Errorf("PC A NOTES.md = %q, want notes from B", got)
 	}
 
-	// Diverge again and resolve by using remote (PC A).
-	if _, err := wA.SaveNotes("newer A notes"); err != nil {
+	// Delete/modify conflict: PC A deletes NOTES.md while PC B edits it, then
+	// PC B resolves with ConflictUseRemote (must accept the deletion cleanly).
+	if err := os.Remove(filepath.Join(wA.Dir, "NOTES.md")); err != nil {
 		t.Fatal(err)
 	}
-	wA.Commit("A newer notes")
+	wA.Commit("Delete notes on A")
 	if _, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wB.SaveNotes("newer B notes"); err != nil {
+	if _, err := wB.SaveNotes("edited on B after A deleted"); err != nil {
 		t.Fatal(err)
 	}
-	wB.Commit("B newer notes")
-	if _, err := svcB.SyncWorkspace(ctx, wB.ID); !errors.Is(err, ErrConflict) {
-		t.Fatalf("second conflict err = %v, want ErrConflict", err)
+	if _, err := svcB.SyncWorkspace(ctx, wB.ID); !errors.Is(err, workspace.ErrConflict) {
+		t.Fatalf("delete/modify conflict err = %v, want ErrConflict", err)
 	}
-	if _, err := svcB.ResolveConflict(ctx, wB.ID, ConflictUseRemote); err != nil {
-		t.Fatalf("ResolveConflict(use remote): %v", err)
+	if _, err := svcB.ResolveConflict(ctx, wB.ID, workspace.ConflictUseRemote); err != nil {
+		t.Fatalf("ResolveConflict(use remote) on delete/modify: %v", err)
 	}
-	if got := wB.ReadDoc("NOTES.md"); strings.TrimSpace(got) != "newer A notes" {
-		t.Errorf("PC B NOTES.md = %q, want newer A notes", got)
+	if _, err := os.Stat(filepath.Join(wB.Dir, "NOTES.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("NOTES.md still exists on PC B after taking remote deletion: %v", err)
 	}
 }
 
-func TestSyncAllAutoLinksAndAutoClones(t *testing.T) {
+func TestSyncAllAutoLinksAutoClonesAndRespectsLocalDelete(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svcA, storeA, _, _, _ := newSignedInDevice(t, fg, settings.SyncAll)
 	svcB, storeB, _, _, _ := newSignedInDevice(t, fg, settings.SyncAll)
@@ -477,20 +468,35 @@ func TestSyncAllAutoLinksAndAutoClones(t *testing.T) {
 		t.Fatalf("PC A status after SyncAll = %+v, want synced", st)
 	}
 
-	// PC #2 in SyncAll mode automatically clones PC #1's workspace.
 	if err := svcB.SyncAll(ctx); err != nil {
 		t.Fatalf("PC B SyncAll: %v", err)
 	}
 	listB, err := storeB.List()
-	if err != nil {
+	if err != nil || len(listB) != 1 || listB[0].ID != wA.ID {
+		t.Fatalf("PC B workspaces = %+v, %v; want auto-cloned [%s]", listB, err, wA.ID)
+	}
+
+	// Deleting the workspace locally on PC B must NOT resurrect on the next SyncAll,
+	// yet remains available under RemoteWorkspaces for explicit re-download.
+	if err := storeB.Delete(wA.ID); err != nil {
 		t.Fatal(err)
 	}
-	if len(listB) != 1 || listB[0].ID != wA.ID {
-		t.Fatalf("PC B workspaces = %+v, want auto-cloned [%s]", listB, wA.ID)
+	if err := svcB.SyncAll(ctx); err != nil {
+		t.Fatalf("PC B SyncAll after delete: %v", err)
+	}
+	if listB, err := storeB.List(); err != nil || len(listB) != 0 {
+		t.Fatalf("deleted workspace resurrected on SyncAll: %+v, %v", listB, err)
+	}
+	remotes, err := svcB.RemoteWorkspaces(ctx)
+	if err != nil || len(remotes) != 1 {
+		t.Fatalf("RemoteWorkspaces after local delete = %+v, %v; want 1", remotes, err)
+	}
+	if _, err := svcB.DownloadWorkspace(ctx, remotes[0].Repo); err != nil {
+		t.Fatalf("explicit re-download failed: %v", err)
 	}
 }
 
-func TestBusyWorkspaceSkippedByBackgroundSync(t *testing.T) {
+func TestBusyWorkspaceDeferredUntilIdle(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svc, store, _, _, busy := newSignedInDevice(t, fg, settings.SyncAll)
 	ctx := context.Background()
@@ -507,14 +513,52 @@ func TestBusyWorkspaceSkippedByBackgroundSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	if st := svc.WorkspaceStatus(w.ID); st.State != StateLocal {
-		t.Errorf("busy workspace state = %q, want local (skipped)", st.State)
+		t.Fatalf("busy workspace state = %q, want local (skipped)", st.State)
+	}
+
+	// Clearing busy and notifying idle must trigger the deferred sync.
+	busy.mu.Lock()
+	busy.busy[w.ID] = false
+	busy.mu.Unlock()
+	NotifyIdle(svc, w.ID)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if svc.WorkspaceStatus(w.ID).State == StateSynced {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("deferred sync did not complete after NotifyIdle: state = %q", svc.WorkspaceStatus(w.ID).State)
+}
+
+func TestEnsureRepoRefusesPublicRepo(t *testing.T) {
+	fg := newFakeGitHub(t)
+	svc, store, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
+	ctx := context.Background()
+
+	w, err := store.Create("Learn Haskell", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pre-create a PUBLIC repo with the same name on GitHub.
+	fg.mu.Lock()
+	fg.repos[repoPrefix+w.ID] = ghRepo{
+		Name:     repoPrefix + w.ID,
+		FullName: fg.user + "/" + repoPrefix + w.ID,
+		Private:  false,
+	}
+	fg.mu.Unlock()
+
+	if _, err := svc.LinkWorkspace(ctx, w.ID); err == nil {
+		t.Fatal("LinkWorkspace adopted an existing public repository; want error")
 	}
 }
 
-func TestServiceShutdownFlushesDirtyWork(t *testing.T) {
+func TestServiceShutdownFlushesDirtyWorkWithoutCloning(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svcA, storeA, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
-	svcB, storeB, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
+	svcB, storeB, _, _, _ := newSignedInDevice(t, fg, settings.SyncAll)
 	ctx := context.Background()
 
 	wA, err := storeA.Create("Learn C", "claude")
@@ -524,27 +568,36 @@ func TestServiceShutdownFlushesDirtyWork(t *testing.T) {
 	if _, err := svcA.LinkWorkspace(ctx, wA.ID); err != nil {
 		t.Fatal(err)
 	}
-	// Make an uncommitted edit and shut down PC #1 without calling SyncWorkspace.
-	if _, err := wA.SaveNotes("flushed on shutdown"); err != nil {
+	// Write directly without committing to verify shutdown commits and pushes.
+	if err := os.WriteFile(filepath.Join(wA.Dir, "NOTES.md"), []byte("flushed on shutdown\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := svcA.ServiceShutdown(); err != nil {
 		t.Fatalf("ServiceShutdown: %v", err)
 	}
 
-	// PC #2 clones from GitHub and must see the flushed edit.
-	remotes, err := svcB.RemoteWorkspaces(ctx)
+	// Shutting down PC B (in SyncAll mode) must NOT clone PC A's remote repo on quit.
+	if err := svcB.ServiceShutdown(); err != nil {
+		t.Fatalf("PC B ServiceShutdown: %v", err)
+	}
+	if listB, err := storeB.List(); err != nil || len(listB) != 0 {
+		t.Fatalf("PC B cloned remote repos during shutdown: %+v, %v", listB, err)
+	}
+
+	// Explicitly downloading on a fresh device sees PC A's shutdown-flushed edit.
+	svcC, storeC, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
+	remotes, err := svcC.RemoteWorkspaces(ctx)
 	if err != nil || len(remotes) != 1 {
 		t.Fatalf("RemoteWorkspaces = %+v, %v", remotes, err)
 	}
-	if _, err := svcB.DownloadWorkspace(ctx, remotes[0].Repo); err != nil {
+	if _, err := svcC.DownloadWorkspace(ctx, remotes[0].Repo); err != nil {
 		t.Fatal(err)
 	}
-	wB, err := storeB.Open(wA.ID)
+	wC, err := storeC.Open(wA.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := wB.ReadDoc("NOTES.md"); strings.TrimSpace(got) != "flushed on shutdown" {
-		t.Errorf("PC B NOTES.md = %q, want flushed on shutdown", got)
+	if got := wC.ReadDoc("NOTES.md"); strings.TrimSpace(got) != "flushed on shutdown" {
+		t.Errorf("PC C NOTES.md = %q, want flushed on shutdown", got)
 	}
 }

@@ -4,18 +4,17 @@ import { ActivityPanel } from "@/features/home/activity-panel";
 import {
   AppEvents,
   GitHubService,
-  SyncMode,
   SyncState,
   WorkspaceService,
   errorText,
   useEvent,
-  type Account,
   type Activity,
   type Environment,
   type RemoteWorkspace,
   type Summary,
   type WorkspaceStatus,
 } from "@/lib/api";
+import { isSyncActive, refreshRemotes, useSync } from "@/lib/sync";
 import { hasAgent, needsSetup, useEnvironment } from "@/lib/agents";
 import { SetupDialog } from "@/features/home/setup-dialog";
 import { IDEAS, type Idea } from "@/features/home/ideas";
@@ -52,9 +51,7 @@ export function Home({ lastId, onOpen }: Props) {
   const [creating, setCreating] = useState(false);
   const [draft, setDraft] = useState<Draft>({ title: "", icon: "" });
   const [activity, setActivity] = useState<Activity | null>(null);
-  const [account, setAccount] = useState<Account | null>(null);
-  const [statuses, setStatuses] = useState<Record<string, WorkspaceStatus>>({});
-  const [remotes, setRemotes] = useState<RemoteWorkspace[]>([]);
+  const { account, statuses, remotes } = useSync();
   const [syncingAll, setSyncingAll] = useState(false);
   const [downloading, setDownloading] = useState("");
   const [error, setError] = useState("");
@@ -81,32 +78,6 @@ export function Home({ lastId, onOpen }: Props) {
       .catch(() => {});
   }, []);
 
-  const loadSync = useCallback(() => {
-    GitHubService.Account()
-      .then((acc) => {
-        setAccount(acc);
-        const active = !!acc.user && !acc.problem && acc.mode !== SyncMode.SyncOff;
-        if (!active) {
-          setStatuses({});
-          setRemotes([]);
-          return;
-        }
-        GitHubService.Statuses()
-          .then((map) => {
-            const byId: Record<string, WorkspaceStatus> = {};
-            for (const [id, s] of Object.entries(map ?? {})) {
-              if (s) byId[id] = s;
-            }
-            setStatuses(byId);
-          })
-          .catch(() => {});
-        GitHubService.RemoteWorkspaces()
-          .then((list) => setRemotes(list ?? []))
-          .catch(() => {});
-      })
-      .catch(() => {});
-  }, []);
-
   function startFrom(idea: Idea) {
     setDraft({ title: idea.title, icon: idea.icon });
     setCreating(true);
@@ -115,27 +86,21 @@ export function Home({ lastId, onOpen }: Props) {
 
   useEffect(() => {
     loadWorkspaces();
-    loadSync();
-  }, [loadWorkspaces, loadSync]);
+    refreshRemotes().catch(() => {});
+  }, [loadWorkspaces]);
 
   useEvent(AppEvents.WorkspaceChanged, () => {
     loadWorkspaces();
   });
 
-  useEvent(AppEvents.SyncChanged, () => {
-    loadWorkspaces();
-    loadSync();
-  });
-
-  const syncActive = !!account?.user && !account.problem && account.mode !== SyncMode.SyncOff;
+  const syncActive = isSyncActive(account);
 
   async function syncAllNow() {
     setSyncingAll(true);
     setError("");
     try {
       await GitHubService.SyncAll();
-      loadWorkspaces();
-      loadSync();
+      await refreshRemotes();
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -148,8 +113,6 @@ export function Home({ lastId, onOpen }: Props) {
     setError("");
     try {
       const wsId = await GitHubService.DownloadWorkspace(repo);
-      loadWorkspaces();
-      loadSync();
       onOpen(wsId);
     } catch (e) {
       setError(errorText(e));
@@ -251,7 +214,6 @@ export function Home({ lastId, onOpen }: Props) {
                   onDelete={async () => {
                     await WorkspaceService.DeleteWorkspace(w.id);
                     setWorkspaces((cur) => (cur ?? []).filter((x) => x.id !== w.id));
-                    loadSync();
                   }}
                 />
               ))}

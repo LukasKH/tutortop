@@ -11,7 +11,6 @@ import (
 	"github.com/LukasKH/tutortop/internal/agent/threads"
 	"github.com/LukasKH/tutortop/internal/editor"
 	"github.com/LukasKH/tutortop/internal/events"
-	"github.com/LukasKH/tutortop/internal/github"
 	"github.com/LukasKH/tutortop/internal/sandbox"
 	"github.com/LukasKH/tutortop/internal/settings"
 	"github.com/LukasKH/tutortop/internal/workspace"
@@ -27,11 +26,10 @@ type WorkspaceService struct {
 	agents   *threads.Agents  // a new workspace's interview, the plan's notices, and ending a deleted workspace's agents
 	writers  *threads.Writers // write objectives once the plan is approved or opened ahead
 	servers  *editor.Servers
-	sync     *github.Service
 }
 
-func newWorkspaceService(store *workspace.Store, settingsStore *settings.Store, runner *sandbox.Runner, agents *threads.Agents, writers *threads.Writers, servers *editor.Servers, gh *github.Service) *WorkspaceService {
-	return &WorkspaceService{store: store, settings: settingsStore, runner: runner, agents: agents, writers: writers, servers: servers, sync: gh}
+func newWorkspaceService(store *workspace.Store, settingsStore *settings.Store, runner *sandbox.Runner, agents *threads.Agents, writers *threads.Writers, servers *editor.Servers) *WorkspaceService {
+	return &WorkspaceService{store: store, settings: settingsStore, runner: runner, agents: agents, writers: writers, servers: servers}
 }
 
 func (s *WorkspaceService) ListWorkspaces() ([]workspace.Summary, error) { return s.store.List() }
@@ -86,14 +84,12 @@ func (s *WorkspaceService) CreateWorkspace(title, icon string) (string, error) {
 		Shown: "Workspace created. Your tutor is getting started.",
 		Agent: fmt.Sprintf("[app] I want to learn: %s. This is a new workspace; start the interview.", title),
 	})
-	s.sync.NotifyMilestone(w.ID)
 	return w.ID, nil
 }
 
 // DeleteWorkspace stops the workspace's agents and language servers, then
 // deletes its files and its runs' cache for good.
 func (s *WorkspaceService) DeleteWorkspace(id string) error {
-	s.sync.ForgetWorkspace(id)
 	s.agents.EndWorkspace(id)
 	s.servers.StopWorkspace(id)
 	go s.removeCache(id)
@@ -169,7 +165,6 @@ func (s *WorkspaceService) ApproveProposal(wsID string) error {
 		Text:   fmt.Sprintf("You approved the plan (revision %d).", c.Revision),
 	})
 	s.writers.KeepReady(w, "The learner just approved the plan.")
-	s.sync.NotifyMilestone(wsID)
 	return nil
 }
 
@@ -186,7 +181,6 @@ func (s *WorkspaceService) SaveMission(wsID, mission string) error {
 		return err
 	}
 	events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: wsID})
-	s.sync.NotifyMilestone(wsID)
 	s.agents.Send(w, workspace.PlanThread, threads.Message{
 		Role:  workspace.RoleNotice,
 		Shown: "You edited your mission.",
@@ -208,7 +202,6 @@ func (s *WorkspaceService) SaveNotes(wsID, notes string) error {
 		return err
 	}
 	events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: wsID})
-	s.sync.NotifyMilestone(wsID)
 	s.agents.Send(w, workspace.PlanThread, threads.Message{
 		Role:  workspace.RoleNotice,
 		Shown: "You edited how you like to learn.",

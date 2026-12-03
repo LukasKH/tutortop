@@ -76,7 +76,7 @@ func TestSaveSyncMode(t *testing.T) {
 			t.Errorf("Load().SyncMode = %q, want %q", store.Load().SyncMode, tc.mode)
 		}
 	}
-	if got := load([]byte("agent: claude\nsyncMode: unknown\n")); got.SyncMode != SyncOff {
-		t.Errorf("unknown syncMode loaded as %q, want SyncOff", got.SyncMode)
+	if got := load([]byte("agent: claude\nsync_mode: unknown\n")); got.SyncMode != SyncOff {
+		t.Errorf("unknown sync_mode loaded as %q, want SyncOff", got.SyncMode)
 	}
 }

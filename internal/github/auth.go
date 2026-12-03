@@ -1,21 +1,20 @@
 // Package github syncs Tutortop workspaces with private GitHub repositories
-// using GitHub's OAuth Device Flow and local git commands.
+// using GitHub's OAuth Device Flow and the workspace package's git operations.
 package github
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
+	"slices"
 
+	"github.com/LukasKH/tutortop/internal/atomicfile"
 	"github.com/LukasKH/tutortop/internal/decode"
+	"golang.org/x/oauth2"
 )
 
 // defaultClientID is Tutortop's GitHub OAuth App client ID (public, no secret
@@ -34,7 +33,7 @@ var (
 	ErrNoClientID  = errors.New("GitHub sync is not configured: set TUTORTOP_GITHUB_CLIENT_ID to your GitHub OAuth App client ID")
 	ErrNotSignedIn = errors.New("not signed in to GitHub")
 	ErrAuthExpired = errors.New("GitHub sign-in expired; sign in again under Settings")
-	ErrConflict    = errors.New("sync conflict")
+	ErrBusy        = errors.New("wait for the tutor or writer to finish before syncing")
 )
 
 // DeviceCode is what the learner enters on GitHub's verification page.
@@ -43,22 +42,10 @@ type DeviceCode struct {
 	VerificationURI string `json:"verificationUri"`
 }
 
-// deviceSession holds an in-flight OAuth Device Flow request between SignIn
-// and FinishSignIn.
-type deviceSession struct {
-	DeviceCode      string
-	UserCode        string
-	VerificationURI string
-	Interval        time.Duration
-	ExpiresAt       time.Time
-}
-
 // tokenRecord is stored at <configDir>/github.json with 0600 permissions.
 type tokenRecord struct {
-	Token        string    `json:"token"`
-	User         string    `json:"user"`
-	RefreshToken string    `json:"refreshToken,omitempty"`
-	ExpiresAt    time.Time `json:"expiresAt,omitempty"`
+	Token string `json:"token"`
+	User  string `json:"user"`
 }
 
 type tokenStore struct {
@@ -88,7 +75,7 @@ func (t *tokenStore) save(rec tokenRecord) error {
 	if err != nil {
 		return err
 	}
-	return writeSecretFile(t.path, b)
+	return atomicfile.WriteMode(t.path, b, 0o600)
 }
 
 func (t *tokenStore) clear() error {
@@ -98,197 +85,129 @@ func (t *tokenStore) clear() error {
 	return nil
 }
 
-// writeSecretFile writes data atomically with 0600 permissions so the OAuth
-// token is never world-readable or partially written.
-func writeSecretFile(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".github-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	cleanup := func() { _ = os.Remove(tmp) }
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		cleanup()
-		return err
-	}
-	_, writeErr := f.Write(data)
-	closeErr := f.Close()
-	if err := errors.Join(writeErr, closeErr); err != nil {
-		cleanup()
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		cleanup()
-		return err
-	}
-	return nil
+// deletedStore remembers GitHub repositories the learner deleted locally so
+// SyncAll mode does not immediately clone them back. Downloading a repo again
+// removes it from this list.
+type deletedStore struct {
+	path string
 }
 
-func (c *apiClient) startDeviceFlow(ctx context.Context) (deviceSession, error) {
+func newDeletedStore(configDir string) *deletedStore {
+	return &deletedStore{path: filepath.Join(configDir, "github-deleted.json")}
+}
+
+func (d *deletedStore) load() map[string]bool {
+	out := map[string]bool{}
+	b, err := os.ReadFile(d.path)
+	if err != nil {
+		return out
+	}
+	repos, err := decode.JSON[[]string](b)
+	if err != nil {
+		return out
+	}
+	for _, r := range repos {
+		out[r] = true
+	}
+	return out
+}
+
+func (d *deletedStore) add(repo string) error {
+	if repo == "" {
+		return nil
+	}
+	set := d.load()
+	if set[repo] {
+		return nil
+	}
+	set[repo] = true
+	return d.save(set)
+}
+
+func (d *deletedStore) remove(repo string) error {
+	if repo == "" {
+		return nil
+	}
+	set := d.load()
+	if !set[repo] {
+		return nil
+	}
+	delete(set, repo)
+	return d.save(set)
+}
+
+func (d *deletedStore) save(set map[string]bool) error {
+	if err := os.MkdirAll(filepath.Dir(d.path), 0o755); err != nil {
+		return err
+	}
+	list := make([]string, 0, len(set))
+	for r := range set {
+		list = append(list, r)
+	}
+	slices.Sort(list)
+	b, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(d.path, b)
+}
+
+func (c *apiClient) oauthConfig() (*oauth2.Config, error) {
 	cid := c.clientID()
 	if cid == "" {
-		return deviceSession{}, ErrNoClientID
+		return nil, ErrNoClientID
 	}
-	form := url.Values{
-		"client_id": {cid},
-		"scope":     {oauthScope},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.webBase+"/login/device/code", strings.NewReader(form.Encode()))
-	if err != nil {
-		return deviceSession{}, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-
-	var resp struct {
-		DeviceCode      string `json:"device_code"`
-		UserCode        string `json:"user_code"`
-		VerificationURI string `json:"verification_uri"`
-		ExpiresIn       int    `json:"expires_in"`
-		Interval        int    `json:"interval"`
-		Error           string `json:"error"`
-		ErrorDesc       string `json:"error_description"`
-	}
-	if err := c.doJSON(req, &resp); err != nil {
-		return deviceSession{}, fmt.Errorf("starting GitHub sign-in: %w", err)
-	}
-	if resp.Error != "" {
-		return deviceSession{}, fmt.Errorf("GitHub sign-in: %s", firstNonEmpty(resp.ErrorDesc, resp.Error))
-	}
-	if resp.DeviceCode == "" || resp.UserCode == "" {
-		return deviceSession{}, errors.New("GitHub did not return a device code")
-	}
-	interval := max(resp.Interval, 5)
-	expires := max(resp.ExpiresIn, 300)
-	return deviceSession{
-		DeviceCode:      resp.DeviceCode,
-		UserCode:        resp.UserCode,
-		VerificationURI: firstNonEmpty(resp.VerificationURI, "https://github.com/login/device"),
-		Interval:        time.Duration(interval) * time.Second,
-		ExpiresAt:       time.Now().Add(time.Duration(expires) * time.Second),
+	return &oauth2.Config{
+		ClientID: cid,
+		Scopes:   []string{oauthScope},
+		Endpoint: oauth2.Endpoint{
+			DeviceAuthURL: c.webBase + "/login/device/code",
+			TokenURL:      c.webBase + "/login/oauth/access_token",
+		},
 	}, nil
 }
 
-func (c *apiClient) pollDeviceFlow(ctx context.Context, sess deviceSession) (tokenRecord, error) {
-	cid := c.clientID()
-	if cid == "" {
-		return tokenRecord{}, ErrNoClientID
-	}
-	interval := sess.Interval
-	if interval <= 0 {
-		interval = 5 * time.Second
-	}
-	if c.pollInterval > 0 {
-		interval = c.pollInterval
-	}
-	for {
-		if time.Now().After(sess.ExpiresAt) {
-			return tokenRecord{}, errors.New("GitHub sign-in code expired; try again")
-		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return tokenRecord{}, ctx.Err()
-		case <-timer.C:
-		}
-		tok, wait, done, err := c.pollOnce(ctx, cid, sess.DeviceCode, interval)
-		if err != nil {
-			return tokenRecord{}, err
-		}
-		if done {
-			return tok, nil
-		}
-		interval = wait
-	}
-}
-
-func (c *apiClient) pollOnce(ctx context.Context, cid, deviceCode string, interval time.Duration) (tokenRecord, time.Duration, bool, error) {
-	form := url.Values{
-		"client_id":   {cid},
-		"device_code": {deviceCode},
-		"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.webBase+"/login/oauth/access_token", strings.NewReader(form.Encode()))
+func (c *apiClient) startDeviceFlow(ctx context.Context) (*oauth2.DeviceAuthResponse, error) {
+	cfg, err := c.oauthConfig()
 	if err != nil {
-		return tokenRecord{}, interval, false, err
+		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-
-	var resp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		ExpiresIn    int    `json:"expires_in"`
-		Error        string `json:"error"`
-		ErrorDesc    string `json:"error_description"`
-	}
-	if err := c.doJSON(req, &resp); err != nil {
-		return tokenRecord{}, interval, false, fmt.Errorf("checking GitHub sign-in: %w", err)
-	}
-	if resp.AccessToken != "" {
-		rec := tokenRecord{Token: resp.AccessToken, RefreshToken: resp.RefreshToken}
-		if resp.ExpiresIn > 0 {
-			rec.ExpiresAt = time.Now().Add(time.Duration(resp.ExpiresIn) * time.Second)
-		}
-		return rec, interval, true, nil
-	}
-	switch resp.Error {
-	case "authorization_pending":
-		return tokenRecord{}, interval, false, nil
-	case "slow_down":
-		return tokenRecord{}, interval + 5*time.Second, false, nil
-	case "expired_token":
-		return tokenRecord{}, interval, false, errors.New("GitHub sign-in code expired; try again")
-	case "access_denied":
-		return tokenRecord{}, interval, false, errors.New("GitHub sign-in was cancelled")
-	default:
-		return tokenRecord{}, interval, false, fmt.Errorf("GitHub sign-in failed: %s", firstNonEmpty(resp.ErrorDesc, resp.Error))
-	}
-}
-
-func (c *apiClient) doJSON(req *http.Request, dst any) error {
-	resp, err := c.http.Do(req)
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.http)
+	da, err := cfg.DeviceAuth(ctx)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("starting GitHub sign-in: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }() // read only
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	da.VerificationURI = cmp.Or(da.VerificationURI, "https://github.com/login/device")
+	// Add a 1s margin on GitHub's standard >=5s poll interval to absorb VM/WSL
+	// monotonic clock drift and avoid spurious slow_down responses.
+	if da.Interval >= 5 {
+		da.Interval++
+	}
+	return da, nil
+}
+
+func (c *apiClient) pollDeviceFlow(ctx context.Context, da *oauth2.DeviceAuthResponse) (tokenRecord, error) {
+	cfg, err := c.oauthConfig()
 	if err != nil {
-		return err
+		return tokenRecord{}, err
 	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		return ErrAuthExpired
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var apiErr struct {
-			Message string `json:"message"`
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, c.http)
+	tok, err := cfg.DeviceAccessToken(ctx, da)
+	if err != nil {
+		if retErr, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
+			switch retErr.ErrorCode {
+			case "expired_token":
+				return tokenRecord{}, errors.New("GitHub sign-in code expired; try again")
+			case "access_denied":
+				return tokenRecord{}, errors.New("GitHub sign-in was cancelled")
+			default:
+				return tokenRecord{}, fmt.Errorf("GitHub sign-in failed: %s", cmp.Or(retErr.ErrorDescription, retErr.ErrorCode))
+			}
 		}
-		_ = json.Unmarshal(body, &apiErr)
-		return &apiStatusError{Status: resp.StatusCode, Message: firstNonEmpty(apiErr.Message, strings.TrimSpace(string(body)))}
+		return tokenRecord{}, fmt.Errorf("checking GitHub sign-in: %w", err)
 	}
-	if dst == nil || len(body) == 0 {
-		return nil
+	if tok.AccessToken == "" {
+		return tokenRecord{}, errors.New("GitHub did not return an access token")
 	}
-	return json.Unmarshal(body, dst)
-}
-
-type apiStatusError struct {
-	Status  int
-	Message string
-}
-
-func (e *apiStatusError) Error() string {
-	return fmt.Sprintf("GitHub API returned %d: %s", e.Status, e.Message)
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
+	return tokenRecord{Token: tok.AccessToken}, nil
 }

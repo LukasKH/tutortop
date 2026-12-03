@@ -244,7 +244,14 @@ func (w *Workspace) SaveWork(id string, files sandbox.Files) error {
 			return fmt.Errorf("%s isn't an editable file of task %s", name, id)
 		}
 	}
-	return writeFiles(w.path("tasks", id, "work"), files)
+	w.mu.Lock()
+	err = writeFiles(w.path("tasks", id, "work"), files)
+	w.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	w.notify(ChangeEdited)
+	return nil
 }
 
 // ResetWork restores the starter code.
@@ -256,7 +263,14 @@ func (w *Workspace) ResetWork(id string) error {
 	if err != nil {
 		return err
 	}
-	return writeFiles(w.path("tasks", id, "work"), starter)
+	w.mu.Lock()
+	err = writeFiles(w.path("tasks", id, "work"), starter)
+	w.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	w.notify(ChangeEdited)
+	return nil
 }
 
 // CheckMode controls which tests Job includes.

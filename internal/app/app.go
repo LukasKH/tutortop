@@ -65,7 +65,7 @@ func New(browser copilot.Browser) (*Services, error) {
 // workspace sync.
 func (s *Services) Start() {
 	s.Workspaces.warmUp()
-	s.GitHub.Start()
+	github.Start(s.GitHub)
 }
 
 // newServices builds the pieces several services share once, and the
@@ -75,11 +75,20 @@ func newServices(store *workspace.Store, settingsStore *settings.Store, configDi
 	writers := threads.NewWriters(agents)
 	servers := editor.NewServers()
 	gh := github.NewService(store, settingsStore, configDir, browser, agents)
+	store.OnChange(func(wsID string, kind workspace.ChangeKind) {
+		github.HandleWorkspaceChange(gh, wsID, kind)
+	})
+	agents.OnIdle(func(wsID string) {
+		github.NotifyIdle(gh, wsID)
+	})
+	settingsStore.OnSyncModeChange(func() {
+		github.NotifySettingsChanged(gh)
+	})
 	return &Services{
 		Settings:   settings.NewService(settingsStore, runner, store.Root),
-		Workspaces: newWorkspaceService(store, settingsStore, runner, agents, writers, servers, gh),
-		Tasks:      newTaskService(store, runner, agents, writers, gh),
-		Lessons:    newLessonService(store, agents, writers, gh),
+		Workspaces: newWorkspaceService(store, settingsStore, runner, agents, writers, servers),
+		Tasks:      newTaskService(store, runner, agents, writers),
+		Lessons:    newLessonService(store, agents, writers),
 		Chat:       threads.NewChatService(store, agents),
 		Editor:     editor.NewService(store, runner, servers),
 		Copilot:    copilot.NewService(filepath.Join(xdg.DataHome, "tutortop", "copilot"), browser),

@@ -323,7 +323,7 @@ function allowance(plan: Plan | null | undefined): string {
 }
 
 /** A line of grey text with its action on the right. */
-function SettingRow({ text, children }: { text: ReactNode; children: ReactNode }) {
+export function SettingRow({ text, children }: { text: ReactNode; children: ReactNode }) {
   return (
     <div className="flex min-w-0 items-center justify-between gap-2 text-sm text-soft-foreground">
       <span className="min-w-0">{text}</span>
@@ -405,8 +405,8 @@ function WorkspacesFolder({ folder, onChange }: { folder: string; onChange: (fol
 // A page's fields, scrolling on their own under the fixed header.
 const PAGE = "flex min-h-0 flex-col gap-[18px] overflow-auto px-5 pt-4 pb-5";
 
-const FIELD = "flex min-w-0 flex-col gap-1.5";
+export const FIELD = "flex min-w-0 flex-col gap-1.5";
 
-const FIELD_LABEL = "text-sm text-muted-foreground";
+export const FIELD_LABEL = "text-sm text-muted-foreground";
 
-const FIELD_NOTE = "text-xs text-muted-foreground";
+export const FIELD_NOTE = "text-xs text-muted-foreground";

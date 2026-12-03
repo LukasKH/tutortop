@@ -55,16 +55,15 @@ linters:
               desc: the frontend talks to Go through Wails services and agents through MCP (internal/mcp)
         processes-only-where-they-belong:
           # Agent CLIs, the sandbox engine, the login shell, CLI detection, git
-          # (in workspace and github sync) and Copilot's language server, which
-          # must reach GitHub and so can't run in the sandbox. internal/subproc
-          # only configures *exec.Cmd (e.g. hiding console windows on Windows) and
+          # (in workspace) and Copilot's language server, which must reach
+          # GitHub and so can't run in the sandbox. internal/subproc only
+          # configures *exec.Cmd (e.g. hiding console windows on Windows) and
           # never starts processes.
           files:
             - "$all"
             - "!$test"
             - "!**/internal/agent/**"
             - "!**/internal/copilot/**"
-            - "!**/internal/github/**"
             - "!**/internal/sandbox/**"
             - "!**/internal/shellpath/**"
             - "!**/internal/settings/**"

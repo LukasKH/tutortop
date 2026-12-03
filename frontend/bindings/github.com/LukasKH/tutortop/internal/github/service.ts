@@ -13,11 +13,15 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as workspace$0 from "../workspace/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
 /**
- * Account returns whether GitHub sync is configured, whether git is available,
- * who is signed in, and the active sync mode.
+ * Account returns the cached GitHub sync configuration without making live
+ * network calls, so Home and Settings stay responsive offline.
  */
 export function Account(): $CancellablePromise<$models.Account> {
     return $Call.ByID(91900319);
@@ -40,36 +44,11 @@ export function FinishSignIn(): $CancellablePromise<$models.Account> {
 }
 
 /**
- * ForgetWorkspace drops any pending sync timer and cached status for a deleted
- * local workspace without touching its GitHub repository.
- */
-export function ForgetWorkspace(wsID: string): $CancellablePromise<void> {
-    return $Call.ByID(3895023322, wsID);
-}
-
-/**
  * LinkWorkspace creates (or adopts) a private GitHub repository for wsID, sets
  * it as origin, and pushes the workspace.
  */
 export function LinkWorkspace(wsID: string): $CancellablePromise<$models.WorkspaceStatus> {
     return $Call.ByID(1123551149, wsID);
-}
-
-/**
- * NotifyEdit resets the inactivity timer for in-progress exercise edits so work
- * syncs if the learner steps away without closing Tutortop.
- */
-export function NotifyEdit(wsID: string): $CancellablePromise<void> {
-    return $Call.ByID(3240205133, wsID);
-}
-
-/**
- * NotifyMilestone schedules a short-delay push for static milestones (plan
- * approved, lesson/task written, quiz answered, task passed, mission/notes
- * edited).
- */
-export function NotifyMilestone(wsID: string): $CancellablePromise<void> {
-    return $Call.ByID(3728471473, wsID);
 }
 
 /**
@@ -81,7 +60,8 @@ export function NotifyOpen(wsID: string): $CancellablePromise<void> {
 
 /**
  * RemoteWorkspaces lists GitHub repositories tagged tutortop-workspace that do
- * not yet exist in the local workspaces folder.
+ * not yet exist in the local workspaces folder (matched by folder ID or origin
+ * repository URL).
  */
 export function RemoteWorkspaces(): $CancellablePromise<$models.RemoteWorkspace[] | null> {
     return $Call.ByID(618600204);
@@ -91,7 +71,7 @@ export function RemoteWorkspaces(): $CancellablePromise<$models.RemoteWorkspace[
  * ResolveConflict resolves a sync conflict by keeping local changes or taking
  * GitHub's version, then pushes the resulting merge commit.
  */
-export function ResolveConflict(wsID: string, choice: $models.ConflictChoice): $CancellablePromise<$models.WorkspaceStatus> {
+export function ResolveConflict(wsID: string, choice: workspace$0.ConflictChoice): $CancellablePromise<$models.WorkspaceStatus> {
     return $Call.ByID(963550166, wsID, choice);
 }
 
@@ -103,17 +83,11 @@ export function SignIn(): $CancellablePromise<$models.DeviceCode> {
 }
 
 /**
- * SignOut clears the stored GitHub token and switches sync mode to Local only.
+ * SignOut clears the stored GitHub token, cancels in-flight sign-ins and timers,
+ * clears cached statuses, and switches sync mode to Local only.
  */
 export function SignOut(): $CancellablePromise<void> {
     return $Call.ByID(1153225963);
-}
-
-/**
- * Start launches startup sync and the background idle-pull loop.
- */
-export function Start(): $CancellablePromise<void> {
-    return $Call.ByID(3486422460);
 }
 
 /**
@@ -125,7 +99,8 @@ export function Statuses(): $CancellablePromise<{ [_ in string]?: $models.Worksp
 
 /**
  * SyncAll syncs every linked workspace. In SyncAll mode it also links unlinked
- * local workspaces and clones remote workspaces that are not yet on this PC.
+ * local workspaces and clones remote workspaces that are not yet on this PC
+ * (skipping ones the learner explicitly deleted locally).
  */
 export function SyncAll(): $CancellablePromise<void> {
     return $Call.ByID(1669921054);

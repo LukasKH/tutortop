@@ -1,19 +1,19 @@
 package github
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"log"
-	"os"
-	"path/filepath"
-	"slices"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/LukasKH/tutortop/internal/events"
 	"github.com/LukasKH/tutortop/internal/settings"
 	"github.com/LukasKH/tutortop/internal/workspace"
+	"golang.org/x/oauth2"
 )
 
 // Browser opens URLs in the learner's web browser for GitHub's device sign-in.
@@ -37,6 +37,13 @@ const (
 	StateSyncing  SyncState = "syncing"  // sync currently in progress
 	StateConflict SyncState = "conflict" // diverged with conflicting edits; needs user choice
 	StateError    SyncState = "error"    // last sync failed (e.g. offline)
+)
+
+type busyPolicy int
+
+const (
+	checkBusy  busyPolicy = iota // defer if an agent thread is running
+	ignoreBusy                   // manual call already checked or user forced
 )
 
 // Account is the GitHub sync setup shown in Settings and Home.
@@ -64,6 +71,7 @@ type Service struct {
 	store    *workspace.Store
 	settings *settings.Store
 	tokens   *tokenStore
+	deleted  *deletedStore
 	api      *apiClient
 	browser  Browser
 	busy     BusyChecker
@@ -74,12 +82,14 @@ type Service struct {
 	idlePullEvery   time.Duration
 	shutdownTimeout time.Duration
 
-	mu       sync.Mutex
-	signIn   *deviceSession
-	statuses map[string]WorkspaceStatus
-	wsLocks  map[string]*sync.Mutex
-	timers   map[string]*time.Timer
-	stopped  bool
+	mu           sync.Mutex
+	signIn       *oauth2.DeviceAuthResponse
+	cancelSignIn context.CancelFunc
+	authExpired  bool
+	statuses     map[string]WorkspaceStatus
+	timers       map[string]*time.Timer
+	pendingBusy  map[string]bool
+	stopped      bool
 
 	stopOnce sync.Once
 	runCtx   context.Context
@@ -87,20 +97,15 @@ type Service struct {
 	wg       sync.WaitGroup
 }
 
-const (
-	defaultMilestoneDelay  = 5 * time.Second
-	defaultInactivityDelay = 5 * time.Minute
-	defaultIdlePullEvery   = 10 * time.Minute
-	defaultShutdownTimeout = 15 * time.Second
-)
-
-// NewService builds the GitHub sync service. configDir holds github.json.
+// NewService builds the GitHub sync service. configDir holds github.json and
+// github-deleted.json.
 func NewService(store *workspace.Store, settingsStore *settings.Store, configDir string, browser Browser, busy BusyChecker) *Service {
 	runCtx, stopRun := context.WithCancel(context.Background())
 	return &Service{
 		store:           store,
 		settings:        settingsStore,
 		tokens:          newTokenStore(configDir),
+		deleted:         newDeletedStore(configDir),
 		api:             newAPIClient(),
 		browser:         browser,
 		busy:            busy,
@@ -109,56 +114,19 @@ func NewService(store *workspace.Store, settingsStore *settings.Store, configDir
 		idlePullEvery:   defaultIdlePullEvery,
 		shutdownTimeout: defaultShutdownTimeout,
 		statuses:        map[string]WorkspaceStatus{},
-		wsLocks:         map[string]*sync.Mutex{},
 		timers:          map[string]*time.Timer{},
+		pendingBusy:     map[string]bool{},
 		runCtx:          runCtx,
 		stopRun:         stopRun,
 	}
 }
 
-// Start launches startup sync and the background idle-pull loop.
-func (s *Service) Start() {
-	s.wg.Go(func() {
-		ctx, cancel := context.WithTimeout(s.runCtx, 2*time.Minute)
-		defer cancel()
-		if err := s.SyncAll(ctx); err != nil && !errors.Is(err, ErrNotSignedIn) {
-			log.Printf("startup github sync: %v", err)
-		}
-	})
-	s.wg.Go(s.idleLoop)
-}
-
-// ServiceShutdown is called by Wails after the window closes. It stops the
-// background loop and flushes any uncommitted work to GitHub within a bounded
-// timeout so the app exits cleanly without interrupting the learner.
-func (s *Service) ServiceShutdown() error {
-	s.stopTimers()
-	s.stopOnce.Do(s.stopRun)
-
-	if s.settings.Load().SyncMode == settings.SyncOff {
-		s.wg.Wait()
-		return nil
-	}
-	rec, err := s.tokens.load()
-	if err != nil || rec.Token == "" || !gitAvailable() {
-		s.wg.Wait()
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), s.shutdownTimeout)
-	defer cancel()
-	if err := s.syncAllWorkspaces(ctx, rec); err != nil {
-		log.Printf("shutdown github sync: %v", err)
-	}
-	s.wg.Wait()
-	return nil
-}
-
-// Account returns whether GitHub sync is configured, whether git is available,
-// who is signed in, and the active sync mode.
-func (s *Service) Account(ctx context.Context) (Account, error) {
+// Account returns the cached GitHub sync configuration without making live
+// network calls, so Home and Settings stay responsive offline.
+func (s *Service) Account() (Account, error) {
 	acct := Account{
 		Configured:   s.api.clientID() != "",
-		GitInstalled: gitAvailable(),
+		GitInstalled: workspace.GitAvailable(),
 		Mode:         s.settings.Load().SyncMode,
 	}
 	rec, err := s.tokens.load()
@@ -169,13 +137,10 @@ func (s *Service) Account(ctx context.Context) (Account, error) {
 		return acct, nil
 	}
 	acct.User = rec.User
-	if user, err := s.api.currentUser(ctx, rec.Token); err == nil {
-		acct.User = user
-		if user != rec.User {
-			rec.User = user
-			_ = s.tokens.save(rec)
-		}
-	} else if errors.Is(err, ErrAuthExpired) {
+	s.mu.Lock()
+	expired := s.authExpired
+	s.mu.Unlock()
+	if expired {
 		acct.Problem = ErrAuthExpired.Error()
 	}
 	return acct, nil
@@ -183,33 +148,50 @@ func (s *Service) Account(ctx context.Context) (Account, error) {
 
 // SignIn starts GitHub's OAuth Device Flow and returns the one-time user code.
 func (s *Service) SignIn(ctx context.Context) (DeviceCode, error) {
-	sess, err := s.api.startDeviceFlow(ctx)
+	da, err := s.api.startDeviceFlow(ctx)
 	if err != nil {
 		return DeviceCode{}, err
 	}
 	s.mu.Lock()
-	s.signIn = &sess
+	if s.cancelSignIn != nil {
+		s.cancelSignIn()
+		s.cancelSignIn = nil
+	}
+	s.signIn = da
 	s.mu.Unlock()
-	return DeviceCode{UserCode: sess.UserCode, VerificationURI: sess.VerificationURI}, nil
+	return DeviceCode{UserCode: da.UserCode, VerificationURI: da.VerificationURI}, nil
 }
 
 // FinishSignIn opens GitHub's verification page and polls until the learner
 // approves the device code or it expires.
 func (s *Service) FinishSignIn(ctx context.Context) (Account, error) {
+	pollCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
-	sess := s.signIn
+	da := s.signIn
+	if da != nil {
+		if s.cancelSignIn != nil {
+			s.cancelSignIn()
+		}
+		s.cancelSignIn = cancel
+	}
 	s.mu.Unlock()
-	if sess == nil {
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		s.cancelSignIn = nil
+		s.mu.Unlock()
+	}()
+	if da == nil {
 		return Account{}, errors.New("start signing in first")
 	}
 	if s.browser != nil {
-		_ = s.browser.OpenURL(sess.VerificationURI) // best effort; URL is also shown in Settings
+		_ = s.browser.OpenURL(da.VerificationURI) // best effort; URL is also shown in Settings
 	}
-	rec, err := s.api.pollDeviceFlow(ctx, *sess)
+	rec, err := s.api.pollDeviceFlow(pollCtx, da)
 	if err != nil {
 		return Account{}, err
 	}
-	user, err := s.api.currentUser(ctx, rec.Token)
+	user, err := s.api.currentUser(pollCtx, rec.Token)
 	if err != nil {
 		return Account{}, fmt.Errorf("reading GitHub account: %w", err)
 	}
@@ -219,31 +201,48 @@ func (s *Service) FinishSignIn(ctx context.Context) (Account, error) {
 	}
 	s.mu.Lock()
 	s.signIn = nil
+	s.authExpired = false
 	s.mu.Unlock()
 
-	// Connecting from Local only defaults to Selected workspaces so the user
-	// can start syncing right away (or switch to All workspaces).
 	prefs := s.settings.Load()
 	if prefs.SyncMode == settings.SyncOff {
 		prefs.SyncMode = settings.SyncSelected
-		_ = s.settings.Save(prefs)
+		_ = s.settings.Save(prefs) // best effort; sign-in still succeeded
 	}
 	events.Emit(events.SyncChanged, events.Sync{})
-	return s.Account(ctx)
+	return Account{
+		Configured:   true,
+		GitInstalled: workspace.GitAvailable(),
+		User:         user,
+		Mode:         prefs.SyncMode,
+	}, nil
 }
 
-// SignOut clears the stored GitHub token and switches sync mode to Local only.
+// SignOut clears the stored GitHub token, cancels in-flight sign-ins and timers,
+// clears cached statuses, and switches sync mode to Local only.
 func (s *Service) SignOut() error {
 	s.mu.Lock()
 	s.signIn = nil
+	s.authExpired = false
+	if s.cancelSignIn != nil {
+		s.cancelSignIn()
+		s.cancelSignIn = nil
+	}
+	for id, t := range s.timers {
+		t.Stop()
+		delete(s.timers, id)
+	}
+	clear(s.pendingBusy)
+	clear(s.statuses)
 	s.mu.Unlock()
+
 	if err := s.tokens.clear(); err != nil {
 		return err
 	}
 	prefs := s.settings.Load()
 	if prefs.SyncMode != settings.SyncOff {
 		prefs.SyncMode = settings.SyncOff
-		_ = s.settings.Save(prefs)
+		_ = s.settings.Save(prefs) // best effort; token is already removed
 	}
 	events.Emit(events.SyncChanged, events.Sync{})
 	return nil
@@ -259,20 +258,19 @@ func (s *Service) WorkspaceStatus(wsID string) WorkspaceStatus {
 	}
 	w, err := s.store.Open(wsID)
 	if err != nil {
-		return WorkspaceStatus{WorkspaceID: wsID, State: StateLocal, Conflicts: []string{}}
+		return normalizeStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateLocal})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	origin := gitOriginURL(ctx, w.Dir)
+	origin := w.OriginURL(ctx)
 	if origin == "" {
-		return WorkspaceStatus{WorkspaceID: wsID, State: StateLocal, Conflicts: []string{}}
+		return normalizeStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateLocal})
 	}
-	return WorkspaceStatus{
+	return normalizeStatus(WorkspaceStatus{
 		WorkspaceID: wsID,
 		State:       StateSynced,
 		RepoURL:     repoHTMLURL(origin),
-		Conflicts:   []string{},
-	}
+	})
 }
 
 // Statuses returns the sync status of every local workspace.
@@ -291,8 +289,11 @@ func (s *Service) Statuses() map[string]WorkspaceStatus {
 // LinkWorkspace creates (or adopts) a private GitHub repository for wsID, sets
 // it as origin, and pushes the workspace.
 func (s *Service) LinkWorkspace(ctx context.Context, wsID string) (WorkspaceStatus, error) {
-	if !gitAvailable() {
-		return WorkspaceStatus{}, errMissingGit
+	if !workspace.GitAvailable() {
+		return WorkspaceStatus{}, workspace.ErrMissingGit
+	}
+	if s.isBusy(wsID) {
+		return WorkspaceStatus{}, ErrBusy
 	}
 	rec, err := s.requireAuth(ctx)
 	if err != nil {
@@ -302,11 +303,7 @@ func (s *Service) LinkWorkspace(ctx context.Context, wsID string) (WorkspaceStat
 	if err != nil {
 		return WorkspaceStatus{}, err
 	}
-	lock := s.workspaceLock(wsID)
-	lock.Lock()
-	defer lock.Unlock()
-
-	return s.linkAndSyncLocked(ctx, w, rec)
+	return s.linkAndSync(ctx, w, rec, ignoreBusy)
 }
 
 // UnlinkWorkspace removes the local origin remote without deleting the GitHub
@@ -316,14 +313,10 @@ func (s *Service) UnlinkWorkspace(ctx context.Context, wsID string) (WorkspaceSt
 	if err != nil {
 		return WorkspaceStatus{}, err
 	}
-	lock := s.workspaceLock(wsID)
-	lock.Lock()
-	defer lock.Unlock()
-
-	if err := gitRemoveOrigin(ctx, w.Dir); err != nil {
+	if err := w.RemoveOrigin(ctx); err != nil {
 		return WorkspaceStatus{}, err
 	}
-	st := WorkspaceStatus{WorkspaceID: wsID, State: StateLocal, Conflicts: []string{}}
+	st := normalizeStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateLocal})
 	s.setStatus(st)
 	return st, nil
 }
@@ -331,8 +324,11 @@ func (s *Service) UnlinkWorkspace(ctx context.Context, wsID string) (WorkspaceSt
 // SyncWorkspace syncs one workspace. In SyncAll mode it links unlinked
 // workspaces automatically.
 func (s *Service) SyncWorkspace(ctx context.Context, wsID string) (WorkspaceStatus, error) {
-	if !gitAvailable() {
-		return WorkspaceStatus{}, errMissingGit
+	if !workspace.GitAvailable() {
+		return WorkspaceStatus{}, workspace.ErrMissingGit
+	}
+	if s.isBusy(wsID) {
+		return WorkspaceStatus{}, ErrBusy
 	}
 	rec, err := s.requireAuth(ctx)
 	if err != nil {
@@ -342,38 +338,64 @@ func (s *Service) SyncWorkspace(ctx context.Context, wsID string) (WorkspaceStat
 	if err != nil {
 		return WorkspaceStatus{}, err
 	}
-	lock := s.workspaceLock(wsID)
-	lock.Lock()
-	defer lock.Unlock()
-
-	if gitOriginURL(ctx, w.Dir) == "" {
-		if s.settings.Load().SyncMode == settings.SyncAll {
-			return s.linkAndSyncLocked(ctx, w, rec)
-		}
-		return WorkspaceStatus{WorkspaceID: wsID, State: StateLocal, Conflicts: []string{}}, nil
-	}
-	return s.syncLocked(ctx, w, rec.Token)
+	return s.syncWorkspace(ctx, w, rec, s.settings.Load().SyncMode, ignoreBusy)
 }
 
 // SyncAll syncs every linked workspace. In SyncAll mode it also links unlinked
-// local workspaces and clones remote workspaces that are not yet on this PC.
+// local workspaces and clones remote workspaces that are not yet on this PC
+// (skipping ones the learner explicitly deleted locally).
 func (s *Service) SyncAll(ctx context.Context) error {
 	mode := s.settings.Load().SyncMode
 	if mode == settings.SyncOff {
 		return nil
 	}
-	if !gitAvailable() {
-		return errMissingGit
+	if !workspace.GitAvailable() {
+		return workspace.ErrMissingGit
 	}
 	rec, err := s.requireAuth(ctx)
 	if err != nil {
 		return err
 	}
-	return s.syncAllWorkspaces(ctx, rec)
+	list, err := s.store.List()
+	if err != nil {
+		return err
+	}
+	var (
+		mu   sync.Mutex
+		errs []error
+		wg   sync.WaitGroup
+	)
+	for _, sum := range list {
+		if s.isBusy(sum.ID) {
+			s.markPendingBusy(sum.ID)
+			continue
+		}
+		id := sum.ID
+		wg.Go(func() {
+			w, err := s.store.Open(id)
+			if err != nil {
+				return
+			}
+			if _, err := s.syncWorkspace(ctx, w, rec, mode, checkBusy); err != nil {
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+
+	if mode == settings.SyncAll {
+		if err := s.cloneMissingRemotes(ctx, rec.Token); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // RemoteWorkspaces lists GitHub repositories tagged tutortop-workspace that do
-// not yet exist in the local workspaces folder.
+// not yet exist in the local workspaces folder (matched by folder ID or origin
+// repository URL).
 func (s *Service) RemoteWorkspaces(ctx context.Context) ([]RemoteWorkspace, error) {
 	if s.settings.Load().SyncMode == settings.SyncOff {
 		return []RemoteWorkspace{}, nil
@@ -384,19 +406,16 @@ func (s *Service) RemoteWorkspaces(ctx context.Context) ([]RemoteWorkspace, erro
 	}
 	repos, err := s.api.listWorkspaceRepos(ctx, rec.Token)
 	if err != nil {
+		s.noteAuthError(err)
 		return []RemoteWorkspace{}, err
 	}
-	local := map[string]bool{}
-	if list, err := s.store.List(); err == nil {
-		for _, w := range list {
-			local[w.ID] = true
-		}
-	}
+	localIDs, localRepos := s.localInventory(ctx)
 	missing := []RemoteWorkspace{}
 	for _, r := range repos {
-		if !local[r.WorkspaceID] {
-			missing = append(missing, r)
+		if localIDs[normalizeID(r.WorkspaceID)] || localRepos[strings.ToLower(r.Repo)] {
+			continue
 		}
+		missing = append(missing, r)
 	}
 	return missing, nil
 }
@@ -404,32 +423,41 @@ func (s *Service) RemoteWorkspaces(ctx context.Context) ([]RemoteWorkspace, erro
 // DownloadWorkspace clones a synced GitHub repository into the local
 // workspaces folder and returns its workspace id.
 func (s *Service) DownloadWorkspace(ctx context.Context, repoFullName string) (string, error) {
-	if !gitAvailable() {
-		return "", errMissingGit
+	if !workspace.GitAvailable() {
+		return "", workspace.ErrMissingGit
+	}
+	owner, name, ok := strings.Cut(repoFullName, "/")
+	if !ok || owner == "" || name == "" {
+		return "", fmt.Errorf("invalid repository name %q", repoFullName)
+	}
+	wsID := strings.TrimPrefix(name, repoPrefix)
+	if !workspace.ValidName(wsID) {
+		return "", fmt.Errorf("invalid workspace repository %q", repoFullName)
 	}
 	rec, err := s.requireAuth(ctx)
 	if err != nil {
 		return "", err
 	}
-	repos, err := s.api.listWorkspaceRepos(ctx, rec.Token)
+	repo, err := s.api.getRepo(ctx, rec.Token, owner, name)
 	if err != nil {
-		return "", err
+		s.noteAuthError(err)
+		return "", fmt.Errorf("reading %s from GitHub: %w", repoFullName, err)
 	}
-	idx := slices.IndexFunc(repos, func(r RemoteWorkspace) bool { return r.Repo == repoFullName })
-	if idx < 0 {
-		return "", fmt.Errorf("workspace repository %q not found on GitHub", repoFullName)
-	}
-	return s.cloneRemote(ctx, repos[idx], rec.Token)
+	_ = s.deleted.remove(repo.FullName) // explicit download re-enables SyncAll
+	return s.cloneRemote(ctx, repo.toRemote(wsID), rec.Token)
 }
 
 // ResolveConflict resolves a sync conflict by keeping local changes or taking
 // GitHub's version, then pushes the resulting merge commit.
-func (s *Service) ResolveConflict(ctx context.Context, wsID string, choice ConflictChoice) (WorkspaceStatus, error) {
-	if !choice.valid() {
+func (s *Service) ResolveConflict(ctx context.Context, wsID string, choice workspace.ConflictChoice) (WorkspaceStatus, error) {
+	if !choice.Valid() {
 		return WorkspaceStatus{}, fmt.Errorf("unknown conflict choice %q", choice)
 	}
-	if !gitAvailable() {
-		return WorkspaceStatus{}, errMissingGit
+	if !workspace.GitAvailable() {
+		return WorkspaceStatus{}, workspace.ErrMissingGit
+	}
+	if s.isBusy(wsID) {
+		return WorkspaceStatus{}, ErrBusy
 	}
 	rec, err := s.requireAuth(ctx)
 	if err != nil {
@@ -439,56 +467,20 @@ func (s *Service) ResolveConflict(ctx context.Context, wsID string, choice Confl
 	if err != nil {
 		return WorkspaceStatus{}, err
 	}
-	lock := s.workspaceLock(wsID)
-	lock.Lock()
-	defer lock.Unlock()
-
-	repoURL := repoHTMLURL(gitOriginURL(ctx, w.Dir))
-	s.setStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateSyncing, RepoURL: repoURL, Conflicts: []string{}})
-	if err := w.EnsureSyncFiles(); err != nil {
+	repoURL := repoHTMLURL(w.OriginURL(ctx))
+	s.setStatus(normalizeStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateSyncing, RepoURL: repoURL}))
+	if err := w.ResolveConflict(ctx, rec.Token, choice); err != nil {
 		return s.failStatus(wsID, repoURL, err), err
 	}
-	if dirty, err := gitIsDirty(ctx, w.Dir); err != nil {
-		return s.failStatus(wsID, repoURL, err), err
-	} else if dirty {
-		w.Commit("Sync workspace progress")
-	}
-	if err := gitFetch(ctx, w.Dir, rec.Token); err != nil {
-		return s.failStatus(wsID, repoURL, err), err
-	}
-	branch := gitCurrentBranch(ctx, w.Dir)
-	remoteRef, exists := gitRemoteBranch(ctx, w.Dir, branch)
-	if exists {
-		if err := gitResolveMerge(ctx, w.Dir, remoteRef, choice); err != nil {
-			return s.failStatus(wsID, repoURL, err), err
-		}
-	}
-	if err := gitPush(ctx, w.Dir, branch, remoteRef, rec.Token); err != nil {
-		return s.failStatus(wsID, repoURL, err), err
-	}
-	st := WorkspaceStatus{
+	st := normalizeStatus(WorkspaceStatus{
 		WorkspaceID:  wsID,
 		State:        StateSynced,
 		RepoURL:      repoURL,
 		LastSyncedAt: time.Now(),
-		Conflicts:    []string{},
-	}
+	})
 	s.setStatus(st)
 	events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: wsID})
 	return st, nil
-}
-
-// NotifyMilestone schedules a short-delay push for static milestones (plan
-// approved, lesson/task written, quiz answered, task passed, mission/notes
-// edited).
-func (s *Service) NotifyMilestone(wsID string) {
-	s.scheduleSync(wsID, s.milestoneDelay)
-}
-
-// NotifyEdit resets the inactivity timer for in-progress exercise edits so work
-// syncs if the learner steps away without closing Tutortop.
-func (s *Service) NotifyEdit(wsID string) {
-	s.scheduleSync(wsID, s.inactivityDelay)
 }
 
 // NotifyOpen triggers a background pull when the learner opens a workspace.
@@ -496,163 +488,92 @@ func (s *Service) NotifyOpen(wsID string) {
 	if s.settings.Load().SyncMode == settings.SyncOff {
 		return
 	}
-	s.wg.Go(func() {
+	s.goRun(func() {
 		ctx, cancel := context.WithTimeout(s.runCtx, 30*time.Second)
 		defer cancel()
 		s.syncIfIdle(ctx, wsID)
 	})
 }
 
-// ForgetWorkspace drops any pending sync timer and cached status for a deleted
-// local workspace without touching its GitHub repository.
-func (s *Service) ForgetWorkspace(wsID string) {
-	s.mu.Lock()
-	if t := s.timers[wsID]; t != nil {
-		t.Stop()
-		delete(s.timers, wsID)
-	}
-	delete(s.statuses, wsID)
-	s.mu.Unlock()
-}
-
-func (s *Service) idleLoop() {
-	ticker := time.NewTicker(s.idlePullEvery)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.runCtx.Done():
-			return
-		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(s.runCtx, 2*time.Minute)
-			_ = s.SyncAll(ctx)
-			cancel()
-		}
-	}
-}
-
-func (s *Service) scheduleSync(wsID string, delay time.Duration) {
-	if s.settings.Load().SyncMode == settings.SyncOff {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopped {
-		return
-	}
-	if prev := s.timers[wsID]; prev != nil {
-		prev.Stop()
-	}
-	s.timers[wsID] = time.AfterFunc(delay, func() {
-		s.wg.Go(func() {
-			ctx, cancel := context.WithTimeout(s.runCtx, 45*time.Second)
-			defer cancel()
-			s.syncIfIdle(ctx, wsID)
-		})
-	})
-}
-
-func (s *Service) stopTimers() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.stopped = true
-	for id, t := range s.timers {
-		t.Stop()
-		delete(s.timers, id)
-	}
-}
-
-func (s *Service) syncIfIdle(ctx context.Context, wsID string) {
-	if s.busy != nil && s.busy.IsBusy(wsID) {
-		return
-	}
-	mode := s.settings.Load().SyncMode
-	if mode == settings.SyncOff {
-		return
-	}
-	rec, err := s.tokens.load()
-	if err != nil || rec.Token == "" || !gitAvailable() {
-		return
-	}
-	w, err := s.store.Open(wsID)
-	if err != nil {
-		return
-	}
-	lock := s.workspaceLock(wsID)
-	lock.Lock()
-	defer lock.Unlock()
-
-	if gitOriginURL(ctx, w.Dir) == "" {
+func (s *Service) syncWorkspace(ctx context.Context, w *workspace.Workspace, rec tokenRecord, mode settings.SyncMode, policy busyPolicy) (WorkspaceStatus, error) {
+	if w.OriginURL(ctx) == "" {
 		if mode == settings.SyncAll {
-			_, _ = s.linkAndSyncLocked(ctx, w, rec)
+			return s.linkAndSync(ctx, w, rec, policy)
 		}
-		return
+		return normalizeStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateLocal}), nil
 	}
-	_, _ = s.syncLocked(ctx, w, rec.Token)
+	return s.syncLinked(ctx, w, rec.Token, "", policy)
 }
 
-func (s *Service) syncAllWorkspaces(ctx context.Context, rec tokenRecord) error {
-	mode := s.settings.Load().SyncMode
-	list, err := s.store.List()
+func (s *Service) linkAndSync(ctx context.Context, w *workspace.Workspace, rec tokenRecord, policy busyPolicy) (WorkspaceStatus, error) {
+	s.setStatus(normalizeStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateSyncing}))
+	repo, err := s.api.ensureRepo(ctx, rec.Token, rec.User, w.ID, w.Meta.Title)
 	if err != nil {
-		return err
+		s.noteAuthError(err)
+		return s.failStatus(w.ID, "", err), err
 	}
-	localIDs := map[string]bool{}
-	var (
-		mu   sync.Mutex
-		errs []error
-		wg   sync.WaitGroup
-	)
-	for _, sum := range list {
-		localIDs[sum.ID] = true
-		if s.busy != nil && s.busy.IsBusy(sum.ID) {
-			continue
-		}
-		id := sum.ID
-		wg.Go(func() {
-			w, err := s.store.Open(id)
-			if err != nil {
-				return
-			}
-			lock := s.workspaceLock(id)
-			lock.Lock()
-			defer lock.Unlock()
-
-			if gitOriginURL(ctx, w.Dir) == "" {
-				if mode != settings.SyncAll {
-					return
-				}
-				if _, err := s.linkAndSyncLocked(ctx, w, rec); err != nil {
-					mu.Lock()
-					errs = append(errs, err)
-					mu.Unlock()
-				}
-				return
-			}
-			if _, err := s.syncLocked(ctx, w, rec.Token); err != nil {
-				mu.Lock()
-				errs = append(errs, err)
-				mu.Unlock()
-			}
-		})
+	_ = s.deleted.remove(repo.FullName) // explicit link clears any earlier local deletion record
+	if err := w.SetOrigin(ctx, repo.CloneURL); err != nil {
+		return s.failStatus(w.ID, repo.HTMLURL, err), err
 	}
-	wg.Wait()
-
-	if mode == settings.SyncAll {
-		if err := s.cloneMissingRemotes(ctx, rec.Token, localIDs); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
+	return s.syncLinked(ctx, w, rec.Token, repo.HTMLURL, policy)
 }
 
-func (s *Service) cloneMissingRemotes(ctx context.Context, token string, localIDs map[string]bool) error {
+func (s *Service) syncLinked(ctx context.Context, w *workspace.Workspace, token, hintURL string, policy busyPolicy) (WorkspaceStatus, error) {
+	repoURL := cmp.Or(repoHTMLURL(w.OriginURL(ctx)), hintURL, s.cachedRepoURL(w.ID))
+	s.setStatus(normalizeStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateSyncing, RepoURL: repoURL}))
+
+	var canMutate func() bool
+	if policy == checkBusy {
+		canMutate = func() bool { return !s.isBusy(w.ID) }
+	}
+	res, err := w.SyncRemote(ctx, token, canMutate)
+	if res.Pulled {
+		// Always refresh the UI when remote commits landed on disk, even if a
+		// follow-up push failed.
+		events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: w.ID})
+	}
+	if res.Skipped {
+		s.markPendingBusy(w.ID)
+		st := normalizeStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateSynced, RepoURL: repoURL})
+		s.setStatus(st)
+		return st, nil
+	}
+	if errors.Is(err, workspace.ErrConflict) {
+		st := normalizeStatus(WorkspaceStatus{
+			WorkspaceID: w.ID,
+			State:       StateConflict,
+			RepoURL:     repoURL,
+			Error:       "Conflicting edits on another device. Choose which version to keep.",
+			Conflicts:   res.Conflicts,
+		})
+		s.setStatus(st)
+		return st, workspace.ErrConflict
+	}
+	if err != nil {
+		return s.failStatus(w.ID, repoURL, err), err
+	}
+	st := normalizeStatus(WorkspaceStatus{
+		WorkspaceID:  w.ID,
+		State:        StateSynced,
+		RepoURL:      repoURL,
+		LastSyncedAt: time.Now(),
+	})
+	s.setStatus(st)
+	return st, nil
+}
+
+func (s *Service) cloneMissingRemotes(ctx context.Context, token string) error {
 	repos, err := s.api.listWorkspaceRepos(ctx, token)
 	if err != nil {
+		s.noteAuthError(err)
 		return err
 	}
+	localIDs, localRepos := s.localInventory(ctx)
+	deleted := s.deleted.load()
 	var errs []error
 	for _, r := range repos {
-		if localIDs[r.WorkspaceID] {
+		if localIDs[normalizeID(r.WorkspaceID)] || localRepos[strings.ToLower(r.Repo)] || deleted[r.Repo] {
 			continue
 		}
 		if _, err := s.cloneRemote(ctx, r, token); err != nil {
@@ -663,151 +584,58 @@ func (s *Service) cloneMissingRemotes(ctx context.Context, token string, localID
 }
 
 func (s *Service) cloneRemote(ctx context.Context, r RemoteWorkspace, token string) (string, error) {
-	if !validWorkspaceID(r.WorkspaceID) {
-		return "", fmt.Errorf("invalid workspace id %q", r.WorkspaceID)
-	}
-	if err := os.MkdirAll(s.store.Root, 0o755); err != nil {
-		return "", err
-	}
-	dst := filepath.Join(s.store.Root, r.WorkspaceID)
-	if _, err := os.Stat(dst); err == nil {
-		return r.WorkspaceID, fmt.Errorf("workspace %q already exists locally", r.WorkspaceID)
-	}
-	if err := gitClone(ctx, r.CloneURL, dst, token); err != nil {
-		_ = os.RemoveAll(dst)
+	w, err := s.store.Clone(ctx, r.cloneURL, r.WorkspaceID, token)
+	if err != nil {
 		return "", fmt.Errorf("downloading %s: %w", r.Title, err)
 	}
-	w, err := s.store.Open(r.WorkspaceID)
-	if err != nil {
-		_ = os.RemoveAll(dst)
-		return "", fmt.Errorf("downloaded %s isn't a valid Tutortop workspace: %w", r.Repo, err)
-	}
-	_ = w.EnsureSyncFiles()
-	s.setStatus(WorkspaceStatus{
+	s.setStatus(normalizeStatus(WorkspaceStatus{
 		WorkspaceID:  w.ID,
 		State:        StateSynced,
-		RepoURL:      r.HTMLURL,
+		RepoURL:      r.htmlURL,
 		LastSyncedAt: time.Now(),
-		Conflicts:    []string{},
-	})
+	}))
 	events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: w.ID})
 	return w.ID, nil
 }
 
-func (s *Service) linkAndSyncLocked(ctx context.Context, w *workspace.Workspace, rec tokenRecord) (WorkspaceStatus, error) {
-	s.setStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateSyncing, Conflicts: []string{}})
-	if !isGitRepo(w.Dir) {
-		if err := gitInit(ctx, w.Dir); err != nil {
-			return s.failStatus(w.ID, "", err), err
-		}
-	}
-	if err := w.EnsureSyncFiles(); err != nil {
-		return s.failStatus(w.ID, "", err), err
-	}
-	owner := rec.User
-	if owner == "" {
-		var err error
-		if owner, err = s.api.currentUser(ctx, rec.Token); err != nil {
-			return s.failStatus(w.ID, "", err), err
-		}
-	}
-	repo, err := s.api.ensureRepo(ctx, rec.Token, owner, w.ID, w.Meta.Title)
+func (s *Service) localInventory(ctx context.Context) (ids, repos map[string]bool) {
+	ids = map[string]bool{}
+	repos = map[string]bool{}
+	list, err := s.store.List()
 	if err != nil {
-		return s.failStatus(w.ID, "", err), err
+		return ids, repos
 	}
-	if err := gitSetOrigin(ctx, w.Dir, repo.CloneURL); err != nil {
-		return s.failStatus(w.ID, repo.HTMLURL, err), err
+	for _, sum := range list {
+		ids[normalizeID(sum.ID)] = true
+		if w, err := s.store.Open(sum.ID); err == nil {
+			if repo := repoFullName(w.OriginURL(ctx)); repo != "" {
+				repos[strings.ToLower(repo)] = true
+			}
+		}
 	}
-	return s.syncLocked(ctx, w, rec.Token)
+	return ids, repos
 }
 
-func (s *Service) syncLocked(ctx context.Context, w *workspace.Workspace, token string) (WorkspaceStatus, error) {
-	origin := gitOriginURL(ctx, w.Dir)
-	repoURL := repoHTMLURL(origin)
-	s.setStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateSyncing, RepoURL: repoURL, Conflicts: []string{}})
-
-	if err := w.EnsureSyncFiles(); err != nil {
-		return s.failStatus(w.ID, repoURL, err), err
+func (s *Service) validateToken(ctx context.Context) {
+	rec, err := s.tokens.load()
+	if err != nil || rec.Token == "" {
+		return
 	}
-	dirty, err := gitIsDirty(ctx, w.Dir)
+	user, err := s.api.currentUser(ctx, rec.Token)
 	if err != nil {
-		return s.failStatus(w.ID, repoURL, err), err
+		s.noteAuthError(err)
+		return
 	}
-	if dirty {
-		w.Commit("Sync workspace progress")
+	s.mu.Lock()
+	wasExpired := s.authExpired
+	s.authExpired = false
+	s.mu.Unlock()
+	if user != rec.User {
+		rec.User = user
+		_ = s.tokens.save(rec) // best effort; cached display name update
 	}
-	if err := gitFetch(ctx, w.Dir, token); err != nil {
-		return s.failStatus(w.ID, repoURL, err), err
-	}
-	branch := gitCurrentBranch(ctx, w.Dir)
-	remoteRef, _ := gitRemoteBranch(ctx, w.Dir, branch)
-	pulled, err := s.reconcileBranches(ctx, w, branch, remoteRef, repoURL, token)
-	if err != nil {
-		return s.WorkspaceStatus(w.ID), err
-	}
-	st := WorkspaceStatus{
-		WorkspaceID:  w.ID,
-		State:        StateSynced,
-		RepoURL:      repoURL,
-		LastSyncedAt: time.Now(),
-		Conflicts:    []string{},
-	}
-	s.setStatus(st)
-	if pulled {
-		events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: w.ID})
-	}
-	return st, nil
-}
-
-func (s *Service) reconcileBranches(ctx context.Context, w *workspace.Workspace, branch, remoteRef, repoURL, token string) (pulled bool, err error) {
-	if remoteRef == "" {
-		if err := gitPush(ctx, w.Dir, branch, "", token); err != nil {
-			s.failStatus(w.ID, repoURL, err)
-			return false, err
-		}
-		return false, nil
-	}
-	ahead, behind, err := gitAheadBehind(ctx, w.Dir, remoteRef)
-	if err != nil {
-		s.failStatus(w.ID, repoURL, err)
-		return false, err
-	}
-	switch {
-	case ahead == 0 && behind == 0:
-		return false, nil
-	case behind == 0:
-		if err := gitPush(ctx, w.Dir, branch, remoteRef, token); err != nil {
-			s.failStatus(w.ID, repoURL, err)
-			return false, err
-		}
-		return false, nil
-	case ahead == 0:
-		if err := gitMergeFF(ctx, w.Dir, remoteRef); err != nil {
-			s.failStatus(w.ID, repoURL, err)
-			return false, err
-		}
-		return true, nil
-	default:
-		conflicts, err := gitMergeClean(ctx, w.Dir, remoteRef)
-		if errors.Is(err, ErrConflict) {
-			s.setStatus(WorkspaceStatus{
-				WorkspaceID: w.ID,
-				State:       StateConflict,
-				RepoURL:     repoURL,
-				Error:       "Conflicting edits on another device. Choose which version to keep.",
-				Conflicts:   conflicts,
-			})
-			return false, ErrConflict
-		}
-		if err != nil {
-			s.failStatus(w.ID, repoURL, err)
-			return false, err
-		}
-		if err := gitPush(ctx, w.Dir, branch, remoteRef, token); err != nil {
-			s.failStatus(w.ID, repoURL, err)
-			return true, err
-		}
-		return true, nil
+	if wasExpired {
+		events.Emit(events.SyncChanged, events.Sync{})
 	}
 }
 
@@ -820,23 +648,34 @@ func (s *Service) requireAuth(ctx context.Context) (tokenRecord, error) {
 		return tokenRecord{}, ErrNotSignedIn
 	}
 	if rec.User == "" {
-		if user, err := s.api.currentUser(ctx, rec.Token); err == nil {
-			rec.User = user
-			_ = s.tokens.save(rec)
+		user, err := s.api.currentUser(ctx, rec.Token)
+		if err != nil {
+			s.noteAuthError(err)
+			return tokenRecord{}, err
 		}
+		rec.User = user
+		_ = s.tokens.save(rec) // best effort; username cache
 	}
 	return rec, nil
 }
 
-func (s *Service) workspaceLock(wsID string) *sync.Mutex {
+func (s *Service) noteAuthError(err error) {
+	if !errors.Is(err, ErrAuthExpired) {
+		return
+	}
+	s.mu.Lock()
+	changed := !s.authExpired
+	s.authExpired = true
+	s.mu.Unlock()
+	if changed {
+		events.Emit(events.SyncChanged, events.Sync{})
+	}
+}
+
+func (s *Service) cachedRepoURL(wsID string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if l := s.wsLocks[wsID]; l != nil {
-		return l
-	}
-	l := &sync.Mutex{}
-	s.wsLocks[wsID] = l
-	return l
+	return s.statuses[wsID].RepoURL
 }
 
 func (s *Service) setStatus(st WorkspaceStatus) {
@@ -844,17 +683,23 @@ func (s *Service) setStatus(st WorkspaceStatus) {
 	s.mu.Lock()
 	s.statuses[st.WorkspaceID] = st
 	s.mu.Unlock()
-	events.Emit(events.SyncChanged, events.Sync{Workspace: st.WorkspaceID})
+	events.Emit(events.SyncChanged, events.Sync{
+		Workspace:    st.WorkspaceID,
+		State:        string(st.State),
+		RepoURL:      st.RepoURL,
+		LastSyncedAt: st.LastSyncedAt,
+		Error:        st.Error,
+		Conflicts:    st.Conflicts,
+	})
 }
 
 func (s *Service) failStatus(wsID, repoURL string, err error) WorkspaceStatus {
-	st := WorkspaceStatus{
+	st := normalizeStatus(WorkspaceStatus{
 		WorkspaceID: wsID,
 		State:       StateError,
 		RepoURL:     repoURL,
 		Error:       err.Error(),
-		Conflicts:   []string{},
-	}
+	})
 	s.setStatus(st)
 	return st
 }
@@ -864,4 +709,31 @@ func normalizeStatus(st WorkspaceStatus) WorkspaceStatus {
 		st.Conflicts = []string{}
 	}
 	return st
+}
+
+func normalizeID(id string) string {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.ToLower(id)
+	}
+	return id
+}
+
+// repoHTMLURL turns a GitHub HTTPS clone URL into a browser URL, or "" for
+// non-GitHub remotes.
+func repoHTMLURL(remoteURL string) string {
+	u := strings.TrimSpace(remoteURL)
+	if !strings.HasPrefix(u, "https://github.com/") {
+		return ""
+	}
+	return strings.TrimSuffix(u, ".git")
+}
+
+// repoFullName extracts "owner/name" from a GitHub HTTPS remote URL, or "" for
+// other URLs (such as local test bare repos).
+func repoFullName(remoteURL string) string {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(remoteURL), "https://github.com/")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSuffix(rest, ".git")
 }

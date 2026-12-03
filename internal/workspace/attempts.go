@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"slices"
 	"time"
 
 	"github.com/LukasKH/tutortop/internal/sandbox"
@@ -34,11 +35,33 @@ func (w *Workspace) RecordAttempt(a Attempt) error {
 	if a.At.IsZero() {
 		a.At = time.Now()
 	}
-	return appendJSONL(w.path(".tutortop", "attempts.jsonl"), a)
+	w.mu.Lock()
+	err := appendJSONL(w.path(".tutortop", "attempts.jsonl"), a)
+	w.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	switch a.Kind {
+	case AttemptSubmit, AttemptQuiz:
+		w.notify(ChangeCommitted)
+	case AttemptRun, AttemptHint:
+		w.notify(ChangeEdited)
+	}
+	return nil
 }
 
 func (w *Workspace) Attempts() ([]Attempt, error) {
-	return readJSONL[Attempt](w.path(".tutortop", "attempts.jsonl"))
+	attempts, err := readJSONL[Attempt](w.path(".tutortop", "attempts.jsonl"))
+	if err != nil {
+		return nil, err
+	}
+	// git merge=union keeps lines from both branches in merge order rather than
+	// timestamp order; sorting stably by At keeps first-answer quiz scoring and
+	// completion dates deterministic across machines.
+	slices.SortStableFunc(attempts, func(a, b Attempt) int {
+		return a.At.Compare(b.At)
+	})
+	return attempts, nil
 }
 
 // passedTask reports whether the attempt passed a task: a submission that

@@ -1,6 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Clipboard } from "@wailsio/runtime";
-import { AppEvents, GitHubService, SyncMode, errorText, useEvent, type Account, type DeviceCode } from "@/lib/api";
+import { GitHubService, SyncMode, errorText, type Account, type GitHubDeviceCode } from "@/lib/api";
+import { loadSync, setSyncAccount, useSync } from "@/lib/sync";
+import { FIELD, FIELD_LABEL, FIELD_NOTE, SettingRow } from "@/features/settings/settings-dialog";
 import { ErrorText } from "@/components/error-text";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -35,30 +37,17 @@ const MODE_OPTIONS: { value: SyncMode; label: string; detail: string }[] = [
  * sync modes (All workspaces, Selected workspaces, Local only).
  */
 export function SyncSetting({ mode, onChangeMode }: Props) {
-  const [account, setAccount] = useState<Account | null>(null);
-  const [code, setCode] = useState<DeviceCode | null>(null);
+  const { account } = useSync();
+  const [code, setCode] = useState<GitHubDeviceCode | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-
-  useEffect(() => {
-    GitHubService.Account()
-      .then(setAccount)
-      .catch((e) => setError(errorText(e)));
-  }, []);
-
-  useEvent(AppEvents.SyncChanged, ({ workspace }) => {
-    if (workspace) return;
-    GitHubService.Account()
-      .then(setAccount)
-      .catch(() => {});
-  });
 
   async function step(doing: string, work: () => Promise<Account | null>) {
     setBusy(doing);
     setError("");
     try {
       const next = await work();
-      if (next) setAccount(next);
+      if (next) setSyncAccount(next);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -73,14 +62,11 @@ export function SyncSetting({ mode, onChangeMode }: Props) {
       return null;
     });
 
-  const finishSignIn = ({ userCode, verificationUri }: DeviceCode) =>
+  const finishSignIn = ({ userCode, verificationUri }: GitHubDeviceCode) =>
     step(`Waiting for you to paste ${userCode} at ${verificationUri?.replace(/^https?:\/\//, "") || "GitHub"}…`, async () => {
       await Clipboard.SetText(userCode).catch(() => {});
       try {
-        const next = await GitHubService.FinishSignIn();
-        // Keep Settings state in sync with the default mode chosen on sign-in.
-        if (next.mode !== mode) await onChangeMode(next.mode);
-        return next;
+        return await GitHubService.FinishSignIn();
       } finally {
         setCode(null);
       }
@@ -89,24 +75,19 @@ export function SyncSetting({ mode, onChangeMode }: Props) {
   const signOut = () =>
     step("Signing out…", async () => {
       await GitHubService.SignOut();
-      await onChangeMode(SyncMode.SyncOff);
-      return GitHubService.Account();
+      return loadSync();
     });
 
   const syncNow = () =>
     step("Syncing workspaces…", async () => {
       await GitHubService.SyncAll();
-      return GitHubService.Account();
+      return loadSync();
     });
 
   async function pickMode(next: SyncMode) {
     setError("");
     try {
       await onChangeMode(next);
-      setAccount((cur) => (cur ? { ...cur, mode: next } : cur));
-      if (next === SyncMode.SyncAll && account?.user) {
-        GitHubService.SyncAll().catch((e) => setError(errorText(e)));
-      }
     } catch (e) {
       setError(errorText(e));
     }
@@ -141,7 +122,7 @@ export function SyncSetting({ mode, onChangeMode }: Props) {
         ) : (
           <>
             <SettingRow text={`Signed in as ${account.user}`}>
-              {mode !== SyncMode.SyncOff && (
+              {signedIn && mode !== SyncMode.SyncOff && (
                 <Button type="button" variant="ghost" disabled={!!busy} onClick={syncNow}>
                   Sync now
                 </Button>
@@ -177,7 +158,7 @@ export function SyncSetting({ mode, onChangeMode }: Props) {
           className="gap-3 pt-1"
         >
           {MODE_OPTIONS.map((opt) => (
-            <Label key={opt.value} className="cursor-pointer items-start gap-2.5 text-base leading-normal font-normal text-foreground">
+            <Label key={opt.value || "off"} className="cursor-pointer items-start gap-2.5 text-base leading-normal font-normal text-foreground">
               <RadioGroupItem value={opt.value} className="mt-1" />
               <span className="flex min-w-0 flex-col gap-0.5">
                 <span className="text-sm font-medium">{opt.label}</span>
@@ -199,16 +180,3 @@ export function SyncSetting({ mode, onChangeMode }: Props) {
     </div>
   );
 }
-
-function SettingRow({ text, children }: { text: ReactNode; children: ReactNode }) {
-  return (
-    <div className="flex min-w-0 items-center justify-between gap-2 text-sm text-soft-foreground">
-      <span className="min-w-0">{text}</span>
-      <span className="flex flex-none gap-1">{children}</span>
-    </div>
-  );
-}
-
-const FIELD = "flex min-w-0 flex-col gap-1.5";
-const FIELD_LABEL = "text-sm text-muted-foreground";
-const FIELD_NOTE = "text-xs text-muted-foreground";

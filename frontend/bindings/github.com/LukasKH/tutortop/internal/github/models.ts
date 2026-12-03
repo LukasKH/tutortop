@@ -17,19 +17,6 @@ export interface Account {
 }
 
 /**
- * ConflictChoice decides how ResolveConflict resolves a diverged workspace.
- */
-export enum ConflictChoice {
-    /**
-     * The Go zero value for the underlying type of the enum.
-     */
-    $zero = "",
-
-    ConflictKeepLocal = "local",
-    ConflictUseRemote = "remote",
-};
-
-/**
  * DeviceCode is what the learner enters on GitHub's verification page.
  */
 export interface DeviceCode {
@@ -51,8 +38,6 @@ export interface RemoteWorkspace {
      */
     "workspaceId": string;
     "title": string;
-    "cloneUrl": string;
-    "htmlUrl": string;
     "updatedAt": string;
 }
 

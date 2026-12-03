@@ -5,6 +5,7 @@ package events
 
 import (
 	"sync/atomic"
+	"time"
 
 	"github.com/LukasKH/tutortop/internal/update"
 	"github.com/LukasKH/tutortop/internal/workspace"
@@ -65,10 +66,16 @@ type Install struct {
 // Sandbox tells that Docker Desktop started booting or finished doing so.
 type Sandbox struct{}
 
-// Sync tells that GitHub sync state changed for one workspace, or globally when
-// Workspace is empty.
+// Sync carries a GitHub workspace status change, or signals an account/mode
+// change when Workspace is empty.
 type Sync struct {
-	Workspace string `json:"workspace,omitempty"`
+	Workspace    string    `json:"workspace,omitempty"`
+	State        string    `json:"state,omitempty"`
+	RepoURL      string    `json:"repoUrl,omitempty"`
+	LastSyncedAt time.Time `json:"lastSyncedAt,omitempty"`
+	Error        string    `json:"error,omitempty"`
+	Conflicts    []string  `json:"conflicts,omitempty"`
+	Deleted      bool      `json:"deleted,omitempty"`
 }
 
 // Chat is a new or updated chat message.

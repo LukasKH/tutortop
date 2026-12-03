@@ -6,7 +6,6 @@ import (
 
 	"github.com/LukasKH/tutortop/internal/agent/threads"
 	"github.com/LukasKH/tutortop/internal/events"
-	"github.com/LukasKH/tutortop/internal/github"
 	"github.com/LukasKH/tutortop/internal/sandbox"
 	"github.com/LukasKH/tutortop/internal/workspace"
 )
@@ -18,11 +17,10 @@ type TaskService struct {
 	runner  *sandbox.Runner
 	agents  *threads.Agents  // tells the plan's tutor about a first pass and the learner's feedback
 	writers *threads.Writers // keep the next objectives written after a pass
-	sync    *github.Service
 }
 
-func newTaskService(store *workspace.Store, runner *sandbox.Runner, agents *threads.Agents, writers *threads.Writers, gh *github.Service) *TaskService {
-	return &TaskService{store: store, runner: runner, agents: agents, writers: writers, sync: gh}
+func newTaskService(store *workspace.Store, runner *sandbox.Runner, agents *threads.Agents, writers *threads.Writers) *TaskService {
+	return &TaskService{store: store, runner: runner, agents: agents, writers: writers}
 }
 
 func (s *TaskService) Task(wsID, taskID string) (workspace.TaskDetail, error) {
@@ -38,11 +36,7 @@ func (s *TaskService) SaveWork(wsID, taskID string, files sandbox.Files) error {
 	if err != nil {
 		return err
 	}
-	if err := w.SaveWork(taskID, files); err != nil {
-		return err
-	}
-	s.sync.NotifyEdit(wsID)
-	return nil
+	return w.SaveWork(taskID, files)
 }
 
 func (s *TaskService) ResetWork(wsID, taskID string) error {
@@ -50,11 +44,7 @@ func (s *TaskService) ResetWork(wsID, taskID string) error {
 	if err != nil {
 		return err
 	}
-	if err := w.ResetWork(taskID); err != nil {
-		return err
-	}
-	s.sync.NotifyEdit(wsID)
-	return nil
+	return w.ResetWork(taskID)
 }
 
 // RunTests runs the visible tests, or all tests when submit is true.
@@ -91,8 +81,6 @@ func (s *TaskService) RunTests(wsID, taskID string, files sandbox.Files, submit 
 	events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: wsID})
 	if firstPass {
 		s.announcePass(w, taskID, p, t)
-	} else {
-		s.sync.NotifyEdit(wsID)
 	}
 	return res, nil
 }
@@ -116,7 +104,6 @@ func (s *TaskService) SendFeedback(wsID, taskID string, fb Feedback) error {
 // the planning tutor recording what was learned.
 func (s *TaskService) announcePass(w *workspace.Workspace, taskID string, passed, total int) {
 	w.Commit("Pass " + taskID)
-	s.sync.NotifyMilestone(w.ID)
 	d, _ := w.Task(taskID)
 	shown := fmt.Sprintf("You passed “%s” (%d/%d tests).", d.Title, passed, total)
 	threads.Post(w, workspace.ChatItem{Thread: taskID, Role: workspace.RoleNotice, Text: shown})

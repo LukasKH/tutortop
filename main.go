@@ -14,7 +14,6 @@ import (
 	"github.com/LukasKH/tutortop/internal/shellpath"
 	"github.com/LukasKH/tutortop/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
-	wailsevents "github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
@@ -49,18 +48,18 @@ func main() {
 	wails := application.New(application.Options{
 		Name:        "Tutortop",
 		Description: "Learn anything verifiable, with your own AI tutor",
-		// Wails shuts these down in reverse order. No service needs another
-		// stopped last: Chat ends the agents, and Editor and Copilot stop
-		// their language servers, each on its own.
+		// Wails shuts these down in reverse order. GitHub is registered before
+		// Chat so running agents finish stopping before GitHub flushes the
+		// final workspace commits on quit.
 		Services: []application.Service{
 			application.NewService(services.Settings),
 			application.NewService(services.Workspaces),
 			application.NewService(services.Tasks),
 			application.NewService(services.Lessons),
+			application.NewService(services.GitHub),
 			application.NewService(services.Chat),
 			application.NewService(services.Editor),
 			application.NewService(services.Copilot),
-			application.NewService(services.GitHub),
 		},
 		Assets: application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
 		Mac:    application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
@@ -68,15 +67,7 @@ func main() {
 		// while the first time a sandbox image is pulled.
 		Server: application.ServerOptions{ReadTimeout: 5 * time.Minute, WriteTimeout: 5 * time.Minute},
 	})
-	events.SetEmitter(func(name string, data any) {
-		wails.Event.Emit(name, data)
-		switch ev := data.(type) {
-		case events.Task:
-			services.GitHub.NotifyMilestone(ev.Workspace)
-		case events.Lesson:
-			services.GitHub.NotifyMilestone(ev.Workspace)
-		}
-	})
+	events.SetEmitter(func(name string, data any) { wails.Event.Emit(name, data) })
 
 	// Wired after application.New so Support reflects whether Wails' updater
 	// initialized cleanly, and internal/app stays independent of Wails.
@@ -114,10 +105,9 @@ func main() {
 			},
 		},
 	})
-	win.RegisterHook(wailsevents.Common.WindowClosing, func(_ *application.WindowEvent) {
-		// Hide immediately so shutdown GitHub sync finishes silently in the background.
-		win.Hide()
-	})
+	// Hide immediately on every quit path (including Cmd+Q on macOS) so the
+	// bounded shutdown GitHub flush finishes silently in the background.
+	wails.OnShutdown(func() { win.Hide() })
 
 	if err := wails.Run(); err != nil {
 		log.Fatal(err)

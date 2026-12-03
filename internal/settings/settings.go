@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/LukasKH/tutortop/internal/agent"
 	"github.com/LukasKH/tutortop/internal/atomicfile"
@@ -82,13 +83,23 @@ type AgentSetup struct {
 
 // Store keeps the Prefs in a settings.yaml file.
 type Store struct {
-	path string
-	mu   sync.Mutex // a load doesn't read a half-done save
+	path             string
+	mu               sync.Mutex // a load doesn't read a half-done save
+	onSyncModeChange atomic.Pointer[func()]
 }
 
 // NewStore keeps the settings in the file at path, which needn't exist yet.
 func NewStore(path string) *Store {
 	return &Store{path: path}
+}
+
+// OnSyncModeChange registers a callback invoked when Save changes SyncMode.
+func (s *Store) OnSyncModeChange(fn func()) {
+	if fn == nil {
+		s.onSyncModeChange.Store(nil)
+		return
+	}
+	s.onSyncModeChange.Store(&fn)
 }
 
 // Load returns the saved settings, with an agent picked if none is saved
@@ -140,11 +151,23 @@ func (s *Store) Save(p Prefs) error {
 		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	prevBytes, _ := os.ReadFile(s.path)
+	prevMode := load(prevBytes).SyncMode
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		s.mu.Unlock()
 		return err
 	}
-	return atomicfile.Write(s.path, b)
+	err = atomicfile.Write(s.path, b)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if prevMode != p.SyncMode {
+		if fn := s.onSyncModeChange.Load(); fn != nil {
+			(*fn)()
+		}
+	}
+	return nil
 }
 
 // load reads settings.yaml's content, which is empty if there's no file.

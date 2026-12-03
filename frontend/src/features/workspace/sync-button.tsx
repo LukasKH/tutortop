@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { Browser } from "@wailsio/runtime";
-import { AppEvents, ConflictChoice, GitHubService, SyncMode, SyncState, errorText, useEvent, type Account, type WorkspaceStatus } from "@/lib/api";
+import { ConflictChoice, GitHubService, SyncMode, SyncState, errorText } from "@/lib/api";
+import { isSyncActive, useSync } from "@/lib/sync";
 import { useSettings } from "@/features/settings/use-settings";
 import { ErrorText } from "@/components/error-text";
 import { Button } from "@/components/ui/button";
@@ -11,42 +12,26 @@ import { CloudIcon, CloudOffIcon, ExternalLinkIcon, RefreshCwIcon, TriangleAlert
 
 /**
  * Compact GitHub sync control for the workspace sidebar footer.
- * Shows current sync status, lets the learner opt a workspace into sync,
- * trigger an immediate sync, unlink, or resolve a merge conflict.
+ * Reads live state from the shared sync store (lib/sync.ts), lets the learner
+ * opt a workspace into sync, trigger a sync, unlink, or resolve a conflict.
  */
 export function WorkspaceSyncControl({ wsId }: { wsId: string }) {
   const { openSettings } = useSettings();
-  const [account, setAccount] = useState<Account | null>(null);
-  const [status, setStatus] = useState<WorkspaceStatus | null>(null);
+  const { account, statuses } = useSync();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const load = useCallback(() => {
-    GitHubService.Account()
-      .then(setAccount)
-      .catch(() => {});
-    GitHubService.WorkspaceStatus(wsId)
-      .then(setStatus)
-      .catch(() => {});
-  }, [wsId]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  useEvent(AppEvents.SyncChanged, ({ workspace }) => {
-    if (!workspace || workspace === wsId) load();
-  });
-
   if (!account) return null;
+
+  const status = statuses[wsId];
+  const state = status?.state ?? SyncState.StateLocal;
 
   async function run(work: () => Promise<unknown>): Promise<boolean> {
     setBusy(true);
     setError("");
     try {
       await work();
-      load();
       return true;
     } catch (e) {
       setError(errorText(e));
@@ -56,11 +41,13 @@ export function WorkspaceSyncControl({ wsId }: { wsId: string }) {
     }
   }
 
-  const signedIn = !!account.user && !account.problem && account.mode !== SyncMode.SyncOff;
-  const state = status?.state ?? SyncState.StateLocal;
+  function handleOpenChange(next: boolean) {
+    setOpen(next);
+    if (!next) setError("");
+  }
 
   // Not connected or local-only mode: clicking opens Settings -> GitHub Sync.
-  if (!signedIn) {
+  if (!isSyncActive(account)) {
     return (
       <Button
         type="button"
@@ -78,8 +65,12 @@ export function WorkspaceSyncControl({ wsId }: { wsId: string }) {
 
   // Signed in, workspace not yet linked: 1-click opt-in.
   if (state === SyncState.StateLocal) {
+    const linkNow = () =>
+      run(() => GitHubService.LinkWorkspace(wsId)).then((ok) => {
+        setOpen(!ok);
+      });
     return (
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={handleOpenChange}>
         <PopoverTrigger asChild>
           <Button
             type="button"
@@ -90,9 +81,7 @@ export function WorkspaceSyncControl({ wsId }: { wsId: string }) {
             onClick={(e) => {
               if (!error) {
                 e.preventDefault();
-                run(() => GitHubService.LinkWorkspace(wsId)).then((ok) => {
-                  if (!ok) setOpen(true);
-                });
+                linkNow();
               }
             }}
             title="Sync this workspace to a private GitHub repository"
@@ -104,7 +93,7 @@ export function WorkspaceSyncControl({ wsId }: { wsId: string }) {
         {error && (
           <PopoverContent align="end" side="top" className="w-72">
             <ErrorText error={error} />
-            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => run(() => GitHubService.LinkWorkspace(wsId))}>
+            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={linkNow}>
               Try again
             </Button>
           </PopoverContent>
@@ -116,18 +105,18 @@ export function WorkspaceSyncControl({ wsId }: { wsId: string }) {
   const syncing = busy || state === SyncState.StateSyncing;
   const isConflict = state === SyncState.StateConflict;
   const isError = state === SyncState.StateError;
-
   const label = syncing ? "Syncing…" : isConflict ? "Sync conflict" : isError ? "Sync failed" : "Synced";
+  const shownError = status?.error || error;
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
           type="button"
           variant="ghost"
           size="sm"
           className={cn("h-8 gap-1.5 px-2 text-xs", isConflict || isError ? "text-fail hover:text-fail" : "text-muted-foreground hover:text-foreground")}
-          title={status?.error || label}
+          title={shownError || label}
         >
           {syncing ? <Spinner className="size-3.5" /> : isConflict || isError ? <TriangleAlertIcon size={14} /> : <CloudIcon size={14} />}
           <span>{label}</span>
@@ -140,7 +129,7 @@ export function WorkspaceSyncControl({ wsId }: { wsId: string }) {
             <span className="text-sm font-semibold">{label}</span>
             {status?.lastSyncedAt && !isConflict && <span className="text-xs text-muted-foreground">{formatSyncTime(status.lastSyncedAt)}</span>}
           </div>
-          {status?.error && <p className="text-xs whitespace-pre-wrap text-fail">{status.error}</p>}
+          {shownError && <p className="text-xs whitespace-pre-wrap text-fail">{shownError}</p>}
         </div>
 
         {isConflict ? (
@@ -160,7 +149,7 @@ export function WorkspaceSyncControl({ wsId }: { wsId: string }) {
                 type="button"
                 size="sm"
                 disabled={busy}
-                onClick={() => run(() => GitHubService.ResolveConflict(wsId, ConflictChoice.ConflictKeepLocal)).then(() => setOpen(false))}
+                onClick={() => run(() => GitHubService.ResolveConflict(wsId, ConflictChoice.ConflictKeepLocal)).then((ok) => ok && setOpen(false))}
               >
                 Keep this computer
               </Button>
@@ -169,7 +158,7 @@ export function WorkspaceSyncControl({ wsId }: { wsId: string }) {
                 variant="outline"
                 size="sm"
                 disabled={busy}
-                onClick={() => run(() => GitHubService.ResolveConflict(wsId, ConflictChoice.ConflictUseRemote)).then(() => setOpen(false))}
+                onClick={() => run(() => GitHubService.ResolveConflict(wsId, ConflictChoice.ConflictUseRemote)).then((ok) => ok && setOpen(false))}
               >
                 Use GitHub version
               </Button>
@@ -224,7 +213,7 @@ export function WorkspaceSyncControl({ wsId }: { wsId: string }) {
                 size="sm"
                 className="justify-start gap-2 text-muted-foreground hover:text-fail"
                 disabled={syncing}
-                onClick={() => run(() => GitHubService.UnlinkWorkspace(wsId)).then(() => setOpen(false))}
+                onClick={() => run(() => GitHubService.UnlinkWorkspace(wsId)).then((ok) => ok && setOpen(false))}
               >
                 <CloudOffIcon size={14} />
                 Stop syncing
@@ -232,8 +221,6 @@ export function WorkspaceSyncControl({ wsId }: { wsId: string }) {
             )}
           </div>
         )}
-
-        <ErrorText error={error} />
       </PopoverContent>
     </Popover>
   );

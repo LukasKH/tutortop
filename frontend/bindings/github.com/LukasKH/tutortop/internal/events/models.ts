@@ -122,11 +122,17 @@ export interface SandboxCheck {
 }
 
 /**
- * Sync tells that GitHub sync state changed for one workspace, or globally when
- * Workspace is empty.
+ * Sync carries a GitHub workspace status change, or signals an account/mode
+ * change when Workspace is empty.
  */
 export interface Sync {
     "workspace"?: string;
+    "state"?: string;
+    "repoUrl"?: string;
+    "lastSyncedAt"?: string;
+    "error"?: string;
+    "conflicts"?: string[] | null;
+    "deleted"?: boolean;
 }
 
 /**
