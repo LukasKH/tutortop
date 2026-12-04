@@ -55,7 +55,11 @@ func parseGoTestJSON(stdout string, hidden map[string]bool) ([]TestResult, bool)
 	allPassed := true
 	for _, name := range order {
 		r := results[name]
-		if !r.Passed {
+		// A failure's message is everything the test printed, so the
+		// output only needs its own field when the test passed.
+		if r.Passed {
+			r.Output = trimMessage(output[name].String())
+		} else {
 			r.Message = trimMessage(output[name].String())
 			allPassed = false
 		}
@@ -75,7 +79,8 @@ func parseGoTestJSON(stdout string, hidden map[string]bool) ([]TestResult, bool)
 func (ev goTestEvent) record(r *TestResult, out *strings.Builder) {
 	switch ev.Action {
 	case goOutput:
-		if !strings.HasPrefix(strings.TrimSpace(ev.Output), "=== ") {
+		// "=== RUN" and "--- PASS" lines only repeat what the results show.
+		if line := strings.TrimSpace(ev.Output); !strings.HasPrefix(line, "=== ") && !strings.HasPrefix(line, "--- PASS") {
 			out.WriteString(ev.Output)
 		}
 	case goPass, goFail:

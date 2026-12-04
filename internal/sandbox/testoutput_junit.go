@@ -3,6 +3,7 @@ package sandbox
 import (
 	"cmp"
 	"encoding/xml"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -44,6 +45,8 @@ type junitCase struct {
 	Failure   *junitProblem `xml:"failure"`
 	Error     *junitProblem `xml:"error"`
 	Skipped   *junitProblem `xml:"skipped"`
+	SystemOut string        `xml:"system-out"`
+	SystemErr string        `xml:"system-err"`
 }
 type junitProblem struct {
 	Message string `xml:"message,attr"`
@@ -73,7 +76,7 @@ func parseJUnit(stdout string, hidden map[string]bool) ([]TestResult, bool) {
 		if c.Name == "" && c.Error != nil {
 			return nil, false
 		}
-		r := TestResult{Name: c.Name, Hidden: hidden[c.Name], Passed: true}
+		r := TestResult{Name: c.Name, Hidden: hidden[c.Name], Passed: true, Output: c.printed()}
 		if p := cmp.Or(c.Failure, c.Error, c.Skipped); p != nil {
 			r.Passed = false
 			r.Message = trimMessage(p.Message + "\n" + p.Body)
@@ -82,6 +85,20 @@ func parseJUnit(stdout string, hidden map[string]bool) ([]TestResult, bool) {
 	}
 	return out, true
 }
+
+// printed is what the test wrote to stdout and stderr, without the
+// "--- Captured Out ---" headers pytest's junit_logging adds.
+func (c junitCase) printed() string {
+	var parts []string
+	for _, out := range []string{c.SystemOut, c.SystemErr} {
+		if out = strings.TrimSpace(pytestCaptureHeader.ReplaceAllString(out, "")); out != "" {
+			parts = append(parts, out)
+		}
+	}
+	return trimMessage(strings.Join(parts, "\n"))
+}
+
+var pytestCaptureHeader = regexp.MustCompile(`(?m)^-+ Captured \w+ -+\n?`)
 
 // stripJUnit removes the machine-readable reports from output shown to people.
 func stripJUnit(s string) string {

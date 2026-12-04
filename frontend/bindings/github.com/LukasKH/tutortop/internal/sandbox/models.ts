@@ -48,4 +48,9 @@ export interface TestResult {
      */
     "notRun"?: boolean;
     "message"?: string;
+
+    /**
+     * Output is what the test printed, when Message doesn't already hold it.
+     */
+    "output"?: string;
 }
