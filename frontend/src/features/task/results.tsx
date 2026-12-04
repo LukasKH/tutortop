@@ -105,14 +105,22 @@ export function Results(p: ResultsProps) {
                     {t.hidden && <span className={cn(ROW_NOTE, "ml-auto text-muted-foreground")}>hidden</span>}
                   </>
                 );
-                // A failure's message folds out under its row; the first one starts open.
-                const failed = !t.passed && !t.notRun && !!t.message;
+                // A failure's message and what the test printed fold out under its row.
+                // The first failure and every test that printed start open.
+                const message = !t.passed && !t.notRun ? t.message : "";
                 return (
-                  <li key={`${t.hidden ? "h" : "v"}:${t.name}`} className={cn(failed && "col-span-full")}>
-                    {failed ? (
-                      <details open={i === firstFail}>
+                  <li key={`${t.hidden ? "h" : "v"}:${t.name}`} className={cn((message || t.output) && "col-span-full")}>
+                    {message || t.output ? (
+                      <details open={i === firstFail || !!t.output}>
                         <summary className={cn(TEST_ROW, "cursor-pointer list-none [&::-webkit-details-marker]:hidden")}>{row}</summary>
-                        <pre className="border-b pt-1.5 pb-2.5 pl-5 text-xs leading-[1.55] wrap-anywhere whitespace-pre-wrap text-foreground">{t.message}</pre>
+                        <div className="border-b pt-1.5 pb-2.5 pl-5">
+                          {message && <pre className={DETAIL}>{message}</pre>}
+                          {t.output && (
+                            <pre className={cn(DETAIL, "text-soft-foreground", message && "mt-2 border-t pt-2")} aria-label="Printed output">
+                              {t.output}
+                            </pre>
+                          )}
+                        </div>
                       </details>
                     ) : (
                       <div className={TEST_ROW} title={t.notRun ? t.message : undefined}>
@@ -161,6 +169,8 @@ export function NextExercise({
 }
 
 const TEST_ROW = "flex items-baseline gap-2 border-b py-[5px] font-mono text-xs leading-[normal] text-soft-foreground";
+/** A test's message or printed output, folded out under its row. */
+const DETAIL = "text-xs leading-[1.55] wrap-anywhere whitespace-pre-wrap text-foreground";
 /** Words in a test row are set in the sans face, unlike the test's name. */
 const ROW_NOTE = "font-sans text-xs leading-[normal]";
 

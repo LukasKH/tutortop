@@ -8,7 +8,8 @@ dockerfile: |
    && useradd -m -u 1000 runner
   USER runner
   ENV PYTHONDONTWRITEBYTECODE=1
-test_command: python -m pytest -q -p no:cacheprovider --timeout=20 --junitxml=/tmp/junit.xml
+# junit_logging puts what each test printed into the report.
+test_command: python -m pytest -q -p no:cacheprovider --timeout=20 -o junit_logging=out-err --junitxml=/tmp/junit.xml
 test_files: test_*.py
 report: junit
 language_server: [basedpyright-langserver, --stdio]

@@ -40,6 +40,25 @@ func TestParseJUnit(t *testing.T) {
 			},
 		},
 		{
+			name: "printed output, without pytest's capture headers",
+			stdout: report(`<testsuite>
+				<testcase name="test_print"><system-out>------ Captured Out ------
+f called with 2
+
+</system-out><system-err>------ Captured Err ------
+to stderr
+</system-err></testcase>
+				<testcase name="test_quiet"><system-out>------ Captured Out ------
+
+</system-out></testcase>
+			</testsuite>`),
+			ok: true,
+			want: []TestResult{
+				{Name: "test_print", Passed: true, Output: "f called with 2\nto stderr"},
+				{Name: "test_quiet", Passed: true},
+			},
+		},
+		{
 			// Tests are told apart by class too, so the gate can spot the clash.
 			name:   "the same name in two classes is two tests",
 			stdout: report(`<testsuite><testcase classname="a" name="test_x"/><testcase classname="b" name="test_x"/></testsuite>`),
@@ -61,7 +80,7 @@ func TestParseJUnit(t *testing.T) {
 			}
 			for i, want := range c.want {
 				got := tests[i]
-				if got.Name != want.Name || got.Passed != want.Passed || got.Hidden != want.Hidden || !strings.Contains(got.Message, want.Message) {
+				if got.Name != want.Name || got.Passed != want.Passed || got.Hidden != want.Hidden || !strings.Contains(got.Message, want.Message) || got.Output != want.Output {
 					t.Errorf("test %d is %+v, want %+v", i, got, want)
 				}
 			}
