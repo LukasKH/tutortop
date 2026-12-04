@@ -13,15 +13,16 @@ afterEach(() => {
 
 function show(opts: { known?: string; ws?: Partial<WorkspaceSnapshot>; compact?: boolean; keepLessonId?: string } = {}) {
   const send = vi.fn(async () => {});
+  const refresh = vi.fn(async () => snap);
   const setView = vi.fn();
   const snap = workspace({ known: opts.known ?? "Python", ...opts.ws });
-  const live = { id: "ws", live: { ws: snap }, nav: { setView }, threads: {}, lang: "go" } as unknown as LiveWorkspace;
+  const live = { id: "ws", live: { ws: snap, refresh }, nav: { setView }, threads: {}, lang: "go" } as unknown as LiveWorkspace;
   const ui = (
     <LiveWorkspaceContext value={live}>
       <HowWasThis item="task:0001-sum" compact={opts.compact} keepLessonId={opts.keepLessonId} send={send} />
     </LiveWorkspaceContext>
   );
-  return { send, setView, ...render(ui), ui };
+  return { send, refresh, setView, ...render(ui), ui };
 }
 
 const btn = (name: string) => screen.getByRole("button", { name });
@@ -60,7 +61,7 @@ describe("HowWasThis", () => {
   });
 
   test("offers regenerating unsolved objectives when already-generated ones exist", async () => {
-    const { send } = show({
+    const { send, refresh } = show({
       ws: {
         progress: {
           passed: 1,
@@ -90,6 +91,7 @@ describe("HowWasThis", () => {
         regenerate: true,
       }),
     );
+    await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
   });
 
   test("hides the regenerate option when no unsolved objectives are written yet", () => {

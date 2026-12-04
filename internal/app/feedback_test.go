@@ -137,9 +137,10 @@ func TestLearnerEditsNotes(t *testing.T) {
 	tutor.noMoreTurns(t)
 }
 
-// Feedback with Regenerate waits until the planning tutor finishes updating
-// NOTES.md, then clears already-written unsolved lessons and tasks (leaving
-// passed objectives untouched) and starts fresh writers for them.
+// Feedback with Regenerate clears already-written unsolved lessons and tasks
+// (leaving passed objectives untouched) and marks their replacement writers
+// busy right away, while waiting until the planning tutor finishes updating
+// NOTES.md before starting those writers' CLIs.
 func TestFeedbackRegeneratesUnsolvedAfterNotesUpdate(t *testing.T) {
 	a, w, tutor := startPlanned(t)
 	plan := workspace.Curriculum{Language: "go", Modules: []workspace.Module{{
@@ -175,26 +176,47 @@ func TestFeedbackRegeneratesUnsolvedAfterNotesUpdate(t *testing.T) {
 	planTurn := tutor.next(t, a, w, workspace.PlanThread)
 	wantInOrder(t, "regenerate prompt", planTurn.prompt, []string{"It was too technical.", "“Use plainer words.”", "regenerate already-written unsolved lessons and exercises"})
 
-	// Unsolved items stay on disk until the planner finishes updating NOTES.md.
-	if lessons, _ := w.Lessons(); len(lessons) != 3 {
-		t.Fatalf("lessons cleared before planner finished: got %d, want 3", len(lessons))
+	// Unsolved items are scrubbed immediately, while writers wait for the
+	// planner to finish updating NOTES.md before starting.
+	lessons, _ := w.Lessons()
+	tasks, _ := w.Tasks()
+	if len(lessons) != 1 || lessons[0].ID != l1 {
+		t.Fatalf("lessons before planner finished = %+v, want only passed %s", lessons, l1)
 	}
+	if len(tasks) != 1 || tasks[0].ID != t1 {
+		t.Fatalf("tasks before planner finished = %+v, want only passed %s", tasks, t1)
+	}
+	tutor.noMoreTurns(t)
+
 	planTurn.reply("Updated NOTES.md.")
 	waitPlanIdle(t, a, w.ID)
 
-	// Once the planner finishes, go.two and go.three are cleared and rewritten.
+	// Once the planner finishes, the waiting writers open and start rewriting.
 	w2, w3 := workspace.WriterThread("go.two"), workspace.WriterThread("go.three")
 	writerTurns := tutor.nextEach(t, a, w, w2, w3)
 	writerTurns[w2].reply("Rewritten.")
 	writerTurns[w3].reply("Rewritten.")
-	lessons, _ := w.Lessons()
-	tasks, _ := w.Tasks()
-	if len(lessons) != 1 || lessons[0].ID != l1 {
-		t.Errorf("remaining lessons %+v, want only passed %s", lessons, l1)
+	idle(t, a, w.ID)
+
+	// Lesson feedback keeps the open lesson while clearing its unsolved task.
+	_, l2 := saveSampleObjective(t, w, "go.two", "Two")
+	if err := a.Lessons.SendFeedback(w.ID, l2, Feedback{Chips: []FeedbackChip{FeedbackTooLong}, Regenerate: true}); err != nil {
+		t.Fatal(err)
 	}
-	if len(tasks) != 1 || tasks[0].ID != t1 {
-		t.Errorf("remaining tasks %+v, want only passed %s", tasks, t1)
+	lessonPlanTurn := tutor.next(t, a, w, workspace.PlanThread)
+	if lessons, _ := w.Lessons(); len(lessons) != 2 || lessons[1].ID != l2 {
+		t.Fatalf("lessons after lesson feedback = %+v, want passed %s and kept %s", lessons, l1, l2)
 	}
+	if tasks, _ := w.Tasks(); len(tasks) != 1 || tasks[0].ID != t1 {
+		t.Fatalf("tasks after lesson feedback = %+v, want only passed %s", tasks, t1)
+	}
+	lessonPlanTurn.reply("Updated NOTES.md.")
+	waitPlanIdle(t, a, w.ID)
+	// Only go.two had anything to clear, and go.three is beyond the one
+	// objective kept written ahead.
+	tutor.next(t, a, w, w2).reply("Rewritten.")
+	// go.two kept its lesson without a task yet, so finishWriterTurn nudges it once.
+	tutor.next(t, a, w, w2).reply("Done.")
 	idle(t, a, w.ID)
 	tutor.noMoreTurns(t)
 }
@@ -226,7 +248,7 @@ func TestFeedbackRegenerateRestartsWriteNowAndBlocksStaleWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Learner explicitly asked to write objective 4 (beyond the 2-ahead lookahead).
+	// Learner explicitly asked to write objective 4 (beyond the 1-ahead lookahead).
 	if err := a.Workspaces.WriteObjectiveNow(w.ID, "go.four"); err != nil {
 		t.Fatal(err)
 	}
@@ -243,9 +265,9 @@ func TestFeedbackRegenerateRestartsWriteNowAndBlocksStaleWriter(t *testing.T) {
 	tutor.next(t, a, w, workspace.PlanThread).reply("Updated NOTES.md.")
 	waitPlanIdle(t, a, w.ID)
 
-	// Rewrite stops stale go.four and restarts go.two, go.three (KeepReady) AND go.four!
-	w2, w3 := workspace.WriterThread("go.two"), workspace.WriterThread("go.three")
-	restarted := tutor.nextEach(t, a, w, w2, w3, w4)
+	// RewriteAfter stops stale go.four and restarts go.two (KeepReady) AND go.four.
+	w2 := workspace.WriterThread("go.two")
+	restarted := tutor.nextEach(t, a, w, w2, w4)
 	if restarted[w4].opts.MCPURL == staleMCPURL {
 		t.Error("replacement writer reused the stopped writer's MCP endpoint")
 	}

@@ -201,7 +201,7 @@ Components are styled with utility classes in their markup. The one exception is
 
 The agent is the learner's own CLI, signed in already. In a chat thread it's the tutor; in a writer's thread, it's that writer. The app runs one agent process per thread (`threads.Agents`), a conversation with its own chat. `workspace.Thread` names the four kinds, and its name is the chat's file name and what the frontend sends: `plan` for the mission and curriculum, the task id for a task, `lesson-<id>` for a lesson, and `write-<objective>` for an objective's writer.
 
-Writers have no chat window. They write an objective's lesson and exercise in the background, and the app keeps the next two unpassed objectives written so the learner doesn't wait.
+Writers have no chat window. They write an objective's lesson and exercise in the background, and the app keeps the next unpassed objective written so the learner doesn't wait.
 
 ### Thread agents
 

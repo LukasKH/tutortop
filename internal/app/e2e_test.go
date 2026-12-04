@@ -98,41 +98,46 @@ func (j *journey) interview(t *testing.T) {
 	}
 }
 
-// writeObjectives: approving the plan starts a writer for each objective.
-// Each publishes a lesson, and a task that passes the quality gate.
+// writeObjectives: approving the plan starts a writer for the first
+// objective only; the next is written once the learner passes it.
 func (j *journey) writeObjectives(t *testing.T) {
 	if err := j.a.Workspaces.ApproveProposal(j.id); err != nil {
 		t.Fatal(err)
 	}
-	writers := j.tutor.nextEach(t, j.a, j.w, workspace.WriterThread("go.words"), workspace.WriterThread("py.words"))
-	for thread, writer := range writers {
-		lang := objectiveLanguage(thread.ID)
-		writer.call(t, "create_lesson", wordsLesson(thread.ID))
-		unsound := wordsTask(thread.ID, lang)
-		unsound.HiddenTests = sandbox.Files{}
-		if out, isErr := writer.try(t, "create_task", unsound); !isErr || !strings.Contains(out, "has hidden tests") {
-			t.Fatalf("a task without hidden tests wasn't sent back with the gate's report: %s", out)
-		}
-		j.engine.wantRuns(t, lang+" gate on a task without hidden tests", 0, noCache)
-		out := within(t, gateBudget, lang+" quality gate", func() string {
-			return writer.call(t, "create_task", wordsTask(thread.ID, lang))
-		})
-		// Reference with all tests, reference with the visible ones, starter:
-		// each starts clean, so no learner's cache can sway the gate.
-		j.engine.wantRuns(t, lang+" quality gate", 3, noCache)
-		if created, err := decode.JSON[createTaskOutput]([]byte(out)); err != nil || !created.Published {
-			t.Fatalf("%s's task wasn't published (%v):\n%s", thread.ID, err, out)
-		}
-		writer.reply("Published.")
-	}
+	thread := workspace.WriterThread("go.words")
+	j.publish(t, thread, j.tutor.next(t, j.a, j.w, thread))
 	st := idle(t, j.a, j.id)
-	if len(st.Lessons) != 2 || len(st.Tasks) != 2 {
-		t.Fatalf("published %d lessons and %d tasks, want 2 of each", len(st.Lessons), len(st.Tasks))
+	if len(st.Lessons) != 1 || len(st.Tasks) != 1 {
+		t.Fatalf("published %d lessons and %d tasks, want 1 of each", len(st.Lessons), len(st.Tasks))
 	}
 	// The app numbers revisions; journeyPlan's own number is ignored.
 	if st.Curriculum == nil || st.Curriculum.Revision != 1 {
 		t.Fatalf("approved plan %+v, want revision 1", st.Curriculum)
 	}
+}
+
+// publish: a writer publishes its objective's lesson, and a task that passes
+// the quality gate.
+func (j *journey) publish(t *testing.T, thread workspace.Thread, writer *turn) {
+	t.Helper()
+	lang := objectiveLanguage(thread.ID)
+	writer.call(t, "create_lesson", wordsLesson(thread.ID))
+	unsound := wordsTask(thread.ID, lang)
+	unsound.HiddenTests = sandbox.Files{}
+	if out, isErr := writer.try(t, "create_task", unsound); !isErr || !strings.Contains(out, "has hidden tests") {
+		t.Fatalf("a task without hidden tests wasn't sent back with the gate's report: %s", out)
+	}
+	j.engine.wantRuns(t, lang+" gate on a task without hidden tests", 0, noCache)
+	out := within(t, gateBudget, lang+" quality gate", func() string {
+		return writer.call(t, "create_task", wordsTask(thread.ID, lang))
+	})
+	// Reference with all tests, reference with the visible ones, starter:
+	// each starts clean, so no learner's cache can sway the gate.
+	j.engine.wantRuns(t, lang+" quality gate", 3, noCache)
+	if created, err := decode.JSON[createTaskOutput]([]byte(out)); err != nil || !created.Published {
+		t.Fatalf("%s's task wasn't published (%v):\n%s", thread.ID, err, out)
+	}
+	writer.reply("Published.")
 }
 
 // askTaskTutor: the learner asks the first task's tutor for help, and it
@@ -165,10 +170,12 @@ func (j *journey) askTaskTutor(t *testing.T) {
 // solveTasks: the learner reads each lesson and answers its quiz, then
 // solves its task. Run checks the visible tests only; the starter fails
 // them. Submit adds the hidden tests, and the reference passes them all.
-// The first pass is told to the plan's tutor.
+// Each pass is told to the plan's tutor and starts the next objective's writer.
 func (j *journey) solveTasks(t *testing.T) {
-	st := idle(t, j.a, j.id)
-	for _, task := range st.Tasks {
+	objectives := []string{"go.words", "py.words"}
+	for i, objective := range objectives {
+		st := idle(t, j.a, j.id)
+		task := taskFor(t, st, objective)
 		lesson := lessonFor(t, st, task.Objective)
 		if r, err := j.a.Lessons.AnswerQuiz(j.id, lesson.ID, 0, 0); err != nil || !r.Correct {
 			t.Fatalf("quiz answer: %+v, %v", r, err)
@@ -189,13 +196,21 @@ func (j *journey) solveTasks(t *testing.T) {
 		if passed, total := res.Counts(); res.Status != sandbox.StatusPassed || passed != 3 || total != 3 {
 			t.Fatalf("submitting the %s reference: %s, %d/%d passed\n%s", task.Language, res.Status, passed, total, res.Output)
 		}
-		notice := j.tutor.next(t, j.a, j.w, workspace.PlanThread)
+		threads := []workspace.Thread{workspace.PlanThread}
+		if i+1 < len(objectives) {
+			threads = append(threads, workspace.WriterThread(objectives[i+1]))
+		}
+		turns := j.tutor.nextEach(t, j.a, j.w, threads...)
+		notice := turns[workspace.PlanThread]
 		if !strings.Contains(notice.prompt, task.ID) {
 			t.Fatalf("the plan's tutor was told %q, want a pass of %s", notice.prompt, task.ID)
 		}
 		notice.reply("Well done.")
+		if len(threads) > 1 {
+			j.publish(t, threads[1], turns[threads[1]])
+		}
 	}
-	if st = idle(t, j.a, j.id); st.Progress.Passed != 2 || st.Progress.Total != 2 {
+	if st := idle(t, j.a, j.id); st.Progress.Passed != 2 || st.Progress.Total != 2 {
 		t.Fatalf("progress %+v, want 2 of 2 passed", st.Progress)
 	}
 }
@@ -393,6 +408,17 @@ func runTests(t *testing.T, a *testApp, wsID, taskID string, files sandbox.Files
 		t.Fatal(err)
 	}
 	return res
+}
+
+func taskFor(t *testing.T, st WorkspaceSnapshot, objective string) workspace.TaskStatus {
+	t.Helper()
+	for _, task := range st.Tasks {
+		if task.Objective == objective {
+			return task
+		}
+	}
+	t.Fatalf("no task for %s in %+v", objective, st.Tasks)
+	return workspace.TaskStatus{}
 }
 
 func lessonFor(t *testing.T, st WorkspaceSnapshot, objective string) workspace.LessonStatus {

@@ -48,7 +48,9 @@ export function HowWasThis({ item, keepLessonId, compact, send, className }: Pro
   function submit() {
     if (!ready || pending) return;
     run(async () => {
-      await send({ chips, text: text.trim(), regenerate: regenCount > 0 && regenerate });
+      const regen = regenCount > 0 && regenerate;
+      await send({ chips, text: text.trim(), regenerate: regen });
+      if (regen) await live.refresh();
       setSent(true);
       setOpen(false);
     });
