@@ -212,9 +212,9 @@ func TestFeedbackRegeneratesUnsolvedAfterNotesUpdate(t *testing.T) {
 	}
 	lessonPlanTurn.reply("Updated NOTES.md.")
 	waitPlanIdle(t, a, w.ID)
-	writerTurns = tutor.nextEach(t, a, w, w2, w3)
-	writerTurns[w2].reply("Rewritten.")
-	writerTurns[w3].reply("Rewritten.")
+	// Only go.two had anything to clear, and go.three is beyond the one
+	// objective kept written ahead.
+	tutor.next(t, a, w, w2).reply("Rewritten.")
 	// go.two kept its lesson without a task yet, so finishWriterTurn nudges it once.
 	tutor.next(t, a, w, w2).reply("Done.")
 	idle(t, a, w.ID)
@@ -248,7 +248,7 @@ func TestFeedbackRegenerateRestartsWriteNowAndBlocksStaleWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Learner explicitly asked to write objective 4 (beyond the 2-ahead lookahead).
+	// Learner explicitly asked to write objective 4 (beyond the 1-ahead lookahead).
 	if err := a.Workspaces.WriteObjectiveNow(w.ID, "go.four"); err != nil {
 		t.Fatal(err)
 	}
@@ -265,9 +265,9 @@ func TestFeedbackRegenerateRestartsWriteNowAndBlocksStaleWriter(t *testing.T) {
 	tutor.next(t, a, w, workspace.PlanThread).reply("Updated NOTES.md.")
 	waitPlanIdle(t, a, w.ID)
 
-	// RewriteAfter stops stale go.four and restarts go.two, go.three (KeepReady) AND go.four.
-	w2, w3 := workspace.WriterThread("go.two"), workspace.WriterThread("go.three")
-	restarted := tutor.nextEach(t, a, w, w2, w3, w4)
+	// RewriteAfter stops stale go.four and restarts go.two (KeepReady) AND go.four.
+	w2 := workspace.WriterThread("go.two")
+	restarted := tutor.nextEach(t, a, w, w2, w4)
 	if restarted[w4].opts.MCPURL == staleMCPURL {
 		t.Error("replacement writer reused the stopped writer's MCP endpoint")
 	}

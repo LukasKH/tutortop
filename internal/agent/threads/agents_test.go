@@ -590,15 +590,15 @@ func TestRewriteAfterGateLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		fake.next(t)
-		if b, _, _ := ag.State(w.ID); !b[w1.String()] || !b[w2.String()] {
-			t.Fatalf("writers not immediately busy: %v", b)
+		if b, _, _ := ag.State(w.ID); !b[w1.String()] || b[w2.String()] {
+			t.Fatalf("busy = %v, want only the next objective's writer", b)
 		}
 		if len(fake.turns) != 0 {
 			t.Fatal("writer started before planner finished")
 		}
 
 		ag.stop(w.ID, workspace.PlanThread.String())
-		drainWriters(t, fake, "go.one", "go.two")
+		drainWriters(t, fake, "go.one")
 		eventually(t, "all threads idle", func() bool { b, _, _ := ag.State(w.ID); return len(b) == 0 })
 	})
 
@@ -612,7 +612,7 @@ func TestRewriteAfterGateLifecycle(t *testing.T) {
 		}
 		planTurn := fake.next(t)
 		planTurn.end(errors.New("planner exploded"))
-		drainWriters(t, fake, "go.one", "go.two")
+		drainWriters(t, fake, "go.one")
 		eventually(t, "all threads idle", func() bool { b, _, _ := ag.State(w.ID); return len(b) == 0 })
 	})
 
@@ -645,6 +645,7 @@ func TestRewriteAfterGateLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		planTurn := fake.next(t)
+		wr.Write(w, workspace.Objective{ID: "go.two", Title: "Two"}, "write now")
 
 		// Waiting longer than writerIdle must not trigger the writer watchdog.
 		time.Sleep(3 * ag.writerIdle)
@@ -671,24 +672,62 @@ func TestRewriteAfterGateLifecycle(t *testing.T) {
 		approve(t, w, "go.one", "go.two", "go.three")
 		wr := NewWriters(ag)
 		w3 := workspace.WriterThread("go.three")
+		w2 := workspace.WriterThread("go.two")
 
 		if err := wr.RewriteAfter(w, Message{Role: workspace.RoleNotice, Shown: "fb", Agent: "update notes"}, "", "regen"); err != nil {
 			t.Fatal(err)
 		}
 		planTurn := fake.next(t)
 
-		// Requesting a 3rd objective ("Write it now") while the planner is updating
-		// NOTES.md marks it busy immediately but waits for the planner too.
+		// Requesting a later objective ("Write it now") while the planner is
+		// updating NOTES.md marks it busy immediately but waits for the planner too.
 		wr.Write(w, workspace.Objective{ID: "go.three", Title: "Three"}, "write now")
-		if b, _, _ := ag.State(w.ID); !b[w3.String()] {
-			t.Fatalf("go.three not immediately busy: %v", b)
+		if b, _, _ := ag.State(w.ID); !b[w3.String()] || b[w2.String()] {
+			t.Fatalf("busy = %v, want go.one and go.three", b)
 		}
 		if len(fake.turns) != 0 {
 			t.Fatal("go.three started before planner finished")
 		}
 
 		planTurn.end(nil)
-		drainWriters(t, fake, "go.one", "go.two", "go.three")
+		drainWriters(t, fake, "go.one", "go.three")
+		eventually(t, "all idle", func() bool { b, _, _ := ag.State(w.ID); return len(b) == 0 })
+	})
+
+	t.Run("overlapping rewrites hold writers until the last planner turn", func(t *testing.T) {
+		ag, fake, w := newHeldAgents(t)
+		approve(t, w, "go.one", "go.two")
+		wr := NewWriters(ag)
+		w1 := workspace.WriterThread("go.one")
+
+		var wg sync.WaitGroup
+		for _, note := range []string{"update notes A", "update notes B"} {
+			wg.Go(func() {
+				if err := wr.RewriteAfter(w, Message{Role: workspace.RoleNotice, Shown: "fb", Agent: note}, "", "regen"); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if b, _, _ := ag.State(w.ID); !b[w1.String()] {
+			t.Fatalf("writer not immediately busy: %v", b)
+		}
+
+		// The first planner turn ending must not release the writers while the
+		// second is still updating NOTES.md.
+		first := fake.next(t)
+		first.end(nil)
+		second := fake.next(t)
+		if !strings.Contains(second.text, "update notes") || second.text == first.text {
+			t.Fatalf("second turn = %q, want the other planner turn", second.text)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if n := fake.started.Load(); n != 1 {
+			t.Fatalf("%d CLIs opened before the last planner turn ended, want only the planner's", n)
+		}
+
+		second.end(nil)
+		drainWriters(t, fake, "go.one")
 		eventually(t, "all idle", func() bool { b, _, _ := ag.State(w.ID); return len(b) == 0 })
 	})
 
