@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.15](https://github.com/LukasKH/tutortop/compare/v0.2.14...v0.2.15) (2026-12-04)
+
+
+### Features
+
+* **sandbox:** show what each test printed under its result ([#57](https://github.com/LukasKH/tutortop/issues/57)) ([3168c8a](https://github.com/LukasKH/tutortop/commit/3168c8ad9253e76d8078d1c981681790b4349aaf))
+
+
+### Bug Fixes
+
+* **feedback:** clear unsolved work as soon as regeneration is requested ([#55](https://github.com/LukasKH/tutortop/issues/55)) ([7490612](https://github.com/LukasKH/tutortop/commit/74906124ff8760c0678e3b3a5c48c28afab40fb1))
+
 ## [0.2.14](https://github.com/LukasKH/tutortop/compare/v0.2.13...v0.2.14) (2026-12-03)
 
 
