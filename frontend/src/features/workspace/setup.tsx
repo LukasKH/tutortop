@@ -49,7 +49,14 @@ export function Setup({ questions }: Props) {
     <ReadingPage>
       <PageIntro title={title}>{body}</PageIntro>
       {questions ? (
-        <QuestionsForm key={JSON.stringify(questions)} layout="page" form={questions} onAnswer={live.answerQuestions} onDismiss={live.dismissQuestions} />
+        <QuestionsForm
+          key={JSON.stringify(questions)}
+          layout="page"
+          form={questions}
+          askExtra
+          onAnswer={live.answerQuestions}
+          onDismiss={live.dismissQuestions}
+        />
       ) : (
         <>
           {(busy || recent.length > 0) && (

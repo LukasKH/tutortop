@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from "react";
+import { useId, useState, type KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
 import { type Question, type Questions } from "@/lib/api";
 import { AutoTextarea } from "@/components/auto-textarea";
@@ -13,15 +13,19 @@ type Props = {
   form: Questions;
   /** "page" lays the form out in the centre pane; "chat" fits the chat column. */
   layout: "page" | "chat";
-  onAnswer: (answers: Record<string, string>) => Promise<void>;
+  /** Adds an optional open box after the questions, for anything else the tutor should know. */
+  askExtra?: boolean;
+  onAnswer: (answers: Record<string, string>, extra: string) => Promise<void>;
   onDismiss: () => void;
 };
 
 /** The tutor's ask_user form: suggested options plus a free answer for every question. */
-export function QuestionsForm({ form, layout, onAnswer, onDismiss }: Props) {
+export function QuestionsForm({ form, layout, askExtra = false, onAnswer, onDismiss }: Props) {
   const questions = form.questions ?? [];
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [other, setOther] = useState<Record<string, string>>({});
+  const [extra, setExtra] = useState("");
+  const extraId = useId();
   const { pending, error, run } = usePending();
 
   const answerFor = (q: Question) => {
@@ -45,7 +49,7 @@ export function QuestionsForm({ form, layout, onAnswer, onDismiss }: Props) {
       className={cn("flex flex-col gap-[18px]", layout === "chat" ? "rounded-xl border p-3.5" : "mt-[26px] gap-[26px]")}
       onSubmit={(e) => {
         e.preventDefault();
-        if (complete && !pending) run(() => onAnswer(Object.fromEntries(questions.map((q) => [q.id, answerFor(q)]))));
+        if (complete && !pending) run(() => onAnswer(Object.fromEntries(questions.map((q) => [q.id, answerFor(q)])), extra.trim()));
       }}
     >
       {layout === "chat" && form.intro && <p className="text-soft-foreground">{form.intro}</p>}
@@ -74,6 +78,21 @@ export function QuestionsForm({ form, layout, onAnswer, onDismiss }: Props) {
           </fieldset>
         );
       })}
+      {askExtra && (
+        <div className="flex min-w-0 flex-col gap-2">
+          <Label htmlFor={extraId} className={cn("font-medium text-foreground", layout === "page" && "text-lg")}>
+            Anything else? <span className="font-normal text-muted-foreground">(optional)</span>
+          </Label>
+          <AutoTextarea
+            id={extraId}
+            className="overflow-x-hidden"
+            maxHeight={240}
+            value={extra}
+            placeholder="Links or sources you want to learn from, how you like to learn, anything your tutor should know"
+            onChange={(e) => setExtra(e.target.value)}
+          />
+        </div>
+      )}
       <ErrorText error={error} />
       <div className="flex flex-wrap items-center gap-2">
         <Button disabled={!complete || pending}>{pending ? "Sending…" : "Send"}</Button>
