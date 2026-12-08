@@ -103,12 +103,18 @@ func (s *Store) List() ([]Summary, error) {
 	}
 	out := []Summary{}
 	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || !ValidName(e.Name()) {
 			continue
 		}
 		w, err := s.Open(e.Name())
+		if errors.Is(err, os.ErrNotExist) {
+			continue // no workspace.json: not a workspace
+		}
 		if err != nil {
-			continue // not a workspace
+			// Listed with the reason, so a workspace that fails to open, such
+			// as one whose migration failed, doesn't vanish from Home unexplained.
+			out = append(out, Summary{ID: e.Name(), Title: e.Name(), Problem: err.Error()})
+			continue
 		}
 		out = append(out, Summary{ID: w.ID, Title: w.Meta.Title, Icon: w.Meta.Icon, Progress: w.Progress(), Next: w.nextTask()})
 	}
@@ -231,6 +237,9 @@ type Summary struct {
 	Icon     string   `json:"icon"`
 	Progress Progress `json:"progress"`
 	Next     string   `json:"next"` // what's next in plan order (task, lesson or objective title), "" if none
+	// Problem says why the workspace can't be opened; then only ID and Title
+	// (its folder's name) are set.
+	Problem string `json:"problem,omitempty"`
 }
 
 type Meta struct {

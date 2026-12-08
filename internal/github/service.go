@@ -263,6 +263,9 @@ func (s *Service) SyncAll(ctx context.Context) error {
 		wg   sync.WaitGroup
 	)
 	for _, sum := range list {
+		if sum.Problem != "" {
+			continue // can't be opened; Home shows why
+		}
 		if s.isBusy(sum.ID) {
 			s.sched.markPendingBusy(sum.ID)
 			continue

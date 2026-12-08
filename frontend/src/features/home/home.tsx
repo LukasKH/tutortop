@@ -60,7 +60,7 @@ export function Home({ lastId, onOpen }: Props) {
 
   const list = workspaces ?? [];
   // One workspace is in focus: the last one opened, else the first.
-  const focusId = list.some((w) => w.id === lastId) ? lastId : list[0]?.id;
+  const focusId = list.some((w) => w.id === lastId) ? lastId : list.find((w) => !w.problem)?.id;
 
   const loadWorkspaces = useCallback(() => {
     WorkspaceService.ListWorkspaces()
@@ -204,19 +204,23 @@ export function Home({ lastId, onOpen }: Props) {
           {list.length > 0 && (
             // While a new workspace is being set up, the existing ones step back.
             <div className={cn(CARDS, creating && DIMMED)}>
-              {list.map((w) => (
-                <WorkspaceCard
-                  key={w.id}
-                  ws={w}
-                  focused={w.id === focusId && list.length > 1}
-                  syncStatus={statuses[w.id]}
-                  onOpen={() => onOpen(w.id)}
-                  onDelete={async () => {
-                    await WorkspaceService.DeleteWorkspace(w.id);
-                    setWorkspaces((cur) => (cur ?? []).filter((x) => x.id !== w.id));
-                  }}
-                />
-              ))}
+              {list.map((w) =>
+                w.problem ? (
+                  <UnopenableWorkspaceCard key={w.id} ws={w} />
+                ) : (
+                  <WorkspaceCard
+                    key={w.id}
+                    ws={w}
+                    focused={w.id === focusId && list.length > 1}
+                    syncStatus={statuses[w.id]}
+                    onOpen={() => onOpen(w.id)}
+                    onDelete={async () => {
+                      await WorkspaceService.DeleteWorkspace(w.id);
+                      setWorkspaces((cur) => (cur ?? []).filter((x) => x.id !== w.id));
+                    }}
+                  />
+                ),
+              )}
             </div>
           )}
 
@@ -346,6 +350,22 @@ function WorkspaceCard({
           </p>
         </ConfirmDialog>
       )}
+    </div>
+  );
+}
+
+/** A workspace that can't be opened, such as one whose migration failed, with why. */
+function UnopenableWorkspaceCard({ ws }: { ws: Summary }) {
+  return (
+    <div className={cn(card(false), CARD_BODY)}>
+      <span className={CARD_HEAD}>
+        <span className={CARD_NAME} title={ws.title}>
+          {ws.title}
+        </span>
+        <TriangleAlertIcon size={22} className="mt-1 flex-none text-fail" />
+      </span>
+      <span className="text-sm text-fail">This workspace can't be opened.</span>
+      <span className="text-sm [overflow-wrap:anywhere] text-muted-foreground">{ws.problem}</span>
     </div>
   );
 }

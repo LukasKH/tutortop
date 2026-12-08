@@ -328,6 +328,12 @@ export interface Summary {
      * what's next in plan order (task, lesson or objective title), "" if none
      */
     "next": string;
+
+    /**
+     * Problem says why the workspace can't be opened; then only ID and Title
+     * (its folder's name) are set.
+     */
+    "problem"?: string;
 }
 
 export interface TaskDefaults {
