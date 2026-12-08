@@ -118,7 +118,7 @@ export function reduceWorkspace(s: LiveWorkspace, a: Action): LiveWorkspace {
 
     case "questions":
       if (a.seq === undefined) return { ...s, questions: a.questions };
-      return a.seq < s.questionsSeq ? s : { ...s, questions: a.questions, questionsSeq: a.seq };
+      return a.seq < Math.max(s.questionsSeq, s.snapshotSeq) ? s : { ...s, questions: a.questions, questionsSeq: a.seq };
 
     case "dismissFinishedCheck":
       return s.toolchainCheck && !s.toolchainCheck.running ? { ...s, toolchainCheck: null } : s;

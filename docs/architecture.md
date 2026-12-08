@@ -47,11 +47,11 @@ Imports point down this table, never up. depguard in `.golangci.yml` enforces th
 | 7 | `main` | the only place Wails is imported **(lint)** |
 | 6 | `app` | nothing in `internal/` imports it **(lint)** |
 | 5 | `agent/threads` | |
-| 4 | `mcp`, `editor`, `github`, `copilot` | `mcp` imports neither `agent` nor `agent/threads` **(lint)** |
-| 3 | `events`, `settings` | `events` imports `workspace` and `update` for payload fields |
+| 4 | `mcp`, `editor`, `github`, `copilot`, `update` | `mcp` imports neither `agent` nor `agent/threads` **(lint)** |
+| 3 | `settings` | |
 | 2 | `workspace` | imports none of `events`, `mcp`, `agent`, `agent/threads` **(lint)** |
 | 1 | `sandbox`, `agent` | import only the leaf helpers **(lint)** |
-| 0 | `decode`, `text`, `atomicfile`, `subproc`, `shellpath`, `update` | |
+| 0 | `events`, `decode`, `text`, `atomicfile`, `subproc`, `shellpath` | `events` imports no other internal package **(lint)** |
 
 Some calls run upward at runtime, through a value handed in at wiring time. These are the hooks; see [Concurrency rules](#concurrency-rules) for what they may do. Test doubles that several packages' tests share live in `mcp/mcptest` (fake links, a tool caller and an MCP client session) and `agent/threads/threadstest` (a fake agent CLI).
 
@@ -324,7 +324,6 @@ Hooks are the calls that run up the import graph. Each holds one callback, set a
 | `settings.Store.OnSyncModeChange` | `app.newServices` | when `Save` changes the sync mode | `github.Syncer.NotifySettingsChanged` |
 | `sandbox.Runner.OnStartingChange` | `app.New` | when Docker Desktop starts or stops starting | emits `sandbox:changed` |
 | `mcp.UI` | `mcp.Server.URL`, per thread | from a tool handler | `threads.Agents.StartCheck`, `SetQuestions` |
-| `update.New`'s `onChange` | `main.go` | when the update state changes | emits `update:changed` |
 
 A callback that runs with `Workspace.mu` held may only record and schedule: set a timer, take a lock that comes later in the order above. It must not open a workspace, run git or call back into `workspace`.
 
@@ -347,7 +346,7 @@ To add a built-in language:
 1. `internal/sandbox/builtins/<language>.yaml`, named after its `language`. Its Dockerfile installs the language, the test framework and a language server, like the others. Set `report` to how its test command reports results: `junit`, with the report in `/tmp/junit.xml` and what each test printed in its `<system-out>` and `<system-err>`, or `go-json`. Set `cache` to a folder worth keeping between a workspace's runs, such as a compiler's cache.
 2. A framework that writes JUnit needs nothing more, as Python shows. One with its own format needs a `reportFormat` constant and its name in `reportFormats`, and a case for it in `Toolchain.script` (runs the tests), `parse` (reads the results) and `readable` (turns the output into text for the learner), tested on recorded output in `internal/sandbox` (see `TestRunGo` and `TestParseJUnit`).
 3. `internal/agent/threads/prompts/writer.md`, under "Language conventions": a line `- **<Name> <version>**: …` saying how its tasks are laid out. The prompts' lists of built-in languages (`{{builtins}}`) and `set_toolchain`'s description fill themselves in from `sandbox.BuiltinLanguages`.
-4. The `jsonschema` struct tags in `internal/mcp`, `internal/workspace` and `internal/sandbox` that list the other built-ins (such as `Curriculum.Language` in `internal/workspace/curriculum.go`): tags can't be filled in, so add the name by hand.
+4. The `jsonschema` struct tags in `internal/mcp` and `internal/workspace` that list the other built-ins (such as `proposeCurriculumInput.Language` in `internal/mcp/plan.go`): tags can't be filled in, so add the name by hand.
 5. Search the prompts for its name: "Other languages" in `plan.md` gives R, Rust and JavaScript as examples of languages the app doesn't ship.
 6. `internal/workspace/icons.go`: a picture in `icons`, if there's none for it.
 7. Test fixtures, which fail until they're added: a file with a type error in `TestLanguageServers` (`internal/sandbox/lsp_test.go`), and the ReverseWords task in `words` (`internal/app/e2e_test.go`), which the benchmarks use.

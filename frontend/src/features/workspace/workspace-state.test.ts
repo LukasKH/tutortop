@@ -74,6 +74,11 @@ describe("questions", () => {
     const s = run({ type: "questions", questions: null, seq: 1 }, { type: "snapshot", ws: workspace({ questions: asked, seq: 2 }) });
     expect(s.questions).toEqual(asked);
   });
+
+  test("a delayed questions event older than the latest snapshot doesn't restore cleared questions", () => {
+    const s = run({ type: "snapshot", ws: workspace({ questions: null, seq: 12 }) }, { type: "questions", questions: asked, seq: 10 });
+    expect(s.questions).toBeNull();
+  });
 });
 
 describe("writers", () => {
