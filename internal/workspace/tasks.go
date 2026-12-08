@@ -204,7 +204,7 @@ func (w *Workspace) Task(id string) (TaskDetail, error) {
 	if d.Tests, err = readFiles(w.path("tasks", id, "tests")); err != nil {
 		return d, err
 	}
-	if d.Work, err = w.work(id); err != nil {
+	if d.Work, err = readFiles(w.path("tasks", id, "work")); err != nil {
 		return d, err
 	}
 	tc, err := w.Toolchain(info.Language)
@@ -217,11 +217,6 @@ func (w *Workspace) Task(id string) (TaskDetail, error) {
 	h := w.history()
 	d.Passed, d.HintLevel = h.passed[id], h.hints[id].Highest
 	return d, nil
-}
-
-// work returns the learner's current code.
-func (w *Workspace) work(id string) (sandbox.Files, error) {
-	return readFiles(w.path("tasks", id, "work"))
 }
 
 // SaveWork stores the learner's code. Only the task's editable files are accepted.
@@ -289,7 +284,7 @@ func (w *Workspace) Job(id string, mode RunMode) (sandbox.Job, error) {
 	if job.Toolchain, err = w.Toolchain(info.Language); err != nil {
 		return job, err
 	}
-	if job.Solution, err = w.work(id); err != nil {
+	if job.Solution, err = readFiles(w.path("tasks", id, "work")); err != nil {
 		return job, err
 	}
 	if job.Tests, err = readFiles(w.path("tasks", id, "tests")); err != nil {

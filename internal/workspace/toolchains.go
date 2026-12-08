@@ -54,12 +54,6 @@ func (w *Workspace) ToolchainSpecs() []sandbox.ToolchainSpec {
 	return specs
 }
 
-// checkLanguage reports whether a language can be used in this workspace.
-func (w *Workspace) checkLanguage(language string) error {
-	_, err := w.Toolchain(language)
-	return err
-}
-
 // toolchainSpecs reads the languages the tutor has set up. The error joins
 // those of the files it couldn't read; the specs are the rest.
 func (w *Workspace) toolchainSpecs() ([]sandbox.ToolchainSpec, error) {

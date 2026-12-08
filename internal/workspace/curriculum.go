@@ -65,7 +65,7 @@ func (c *Curriculum) ModuleOf(objectiveID string) (Module, bool) {
 func (c *Curriculum) validate(w *Workspace) error {
 	var p problems
 
-	if err := w.checkLanguage(c.Language); err != nil {
+	if _, err := w.Toolchain(c.Language); err != nil {
 		p.addf("language: %v", err)
 	}
 	c.TaskDefaults.validate(&p)
@@ -277,7 +277,7 @@ func (o *Objective) validate(p *problems, seen map[string]bool, w *Workspace) {
 	if o.Language == "" {
 		return
 	}
-	if err := w.checkLanguage(o.Language); err != nil {
+	if _, err := w.Toolchain(o.Language); err != nil {
 		p.addf("objective %q: %v", o.ID, err)
 	}
 }

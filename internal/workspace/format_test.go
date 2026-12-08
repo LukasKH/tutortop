@@ -52,16 +52,15 @@ func TestWorkspaceWithoutVersionIsVersionOne(t *testing.T) {
 	if err := w.SetIcon("go"); err != nil {
 		t.Fatal(err)
 	}
-	if got := readVersion(t, w); got != workspace.FormatVersion {
-		t.Errorf("version after saving = %d, want %d", got, workspace.FormatVersion)
+	if got, _ := readMeta(t, w)["version"].(float64); int(got) != workspace.FormatVersion {
+		t.Errorf("version after saving = %v, want %d", got, workspace.FormatVersion)
 	}
 }
 
 // setVersion rewrites the format version in w's workspace.json; 0 removes it.
 func setVersion(t *testing.T, w *workspace.Workspace, v int) {
 	t.Helper()
-	p := filepath.Join(w.Dir, ".tutortop", "workspace.json")
-	meta := readMeta(t, p)
+	meta := readMeta(t, w)
 	if v == 0 {
 		delete(meta, "version")
 	} else {
@@ -71,20 +70,14 @@ func setVersion(t *testing.T, w *workspace.Workspace, v int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, b, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(w.Dir, ".tutortop", "workspace.json"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func readVersion(t *testing.T, w *workspace.Workspace) int {
+func readMeta(t *testing.T, w *workspace.Workspace) map[string]any {
 	t.Helper()
-	v, _ := readMeta(t, filepath.Join(w.Dir, ".tutortop", "workspace.json"))["version"].(float64)
-	return int(v)
-}
-
-func readMeta(t *testing.T, p string) map[string]any {
-	t.Helper()
-	b, err := os.ReadFile(p)
+	b, err := os.ReadFile(filepath.Join(w.Dir, ".tutortop", "workspace.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

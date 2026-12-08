@@ -410,42 +410,15 @@ func TestAttemptsSortedChronologically(t *testing.T) {
 // SyncRemote skips mutating the working tree when canMutate returns false after
 // fetching remote commits, leaving remote changes unapplied until idle.
 func TestSyncRemoteCanMutateSkipsMerge(t *testing.T) {
-	if !workspace.GitAvailable() {
-		t.Skip("git not installed")
-	}
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	if out, err := exec.Command("git", "init", "--bare", "-q", bare).CombinedOutput(); err != nil {
-		t.Fatalf("git init --bare: %s (%v)", out, err)
-	}
-
-	ctx := context.Background()
-	storeA := &workspace.Store{Root: t.TempDir()}
-	wA, err := storeA.Create("Learn Go", "claude")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := wA.SetOrigin(ctx, bare); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := wA.SyncRemote(ctx, workspace.Credentials{}, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	storeB := &workspace.Store{Root: t.TempDir()}
-	wB, err := storeB.Clone(ctx, bare, wA.ID, workspace.Credentials{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	wA, wB := twoComputers(t)
 
 	// PC A pushes a new note while PC B has an agent busy (canMutate returns false).
 	if _, err := wA.SaveNotes("remote update"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wA.SyncRemote(ctx, workspace.Credentials{}, nil); err != nil {
-		t.Fatal(err)
-	}
+	synced(t, wA)
 
-	res, err := wB.SyncRemote(ctx, workspace.Credentials{}, func() bool { return false })
+	res, err := wB.SyncRemote(context.Background(), workspace.Credentials{}, func() bool { return false })
 	if err != nil {
 		t.Fatalf("SyncRemote skipped err = %v", err)
 	}
@@ -460,36 +433,13 @@ func TestSyncRemoteCanMutateSkipsMerge(t *testing.T) {
 // PushOnly uploads local work without downloading: when origin moved on since
 // the last sync, git rejects the push and nothing remote lands locally.
 func TestPushOnlyNeverFetches(t *testing.T) {
-	if !workspace.GitAvailable() {
-		t.Skip("git not installed")
-	}
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	if out, err := exec.Command("git", "init", "--bare", "-q", bare).CombinedOutput(); err != nil {
-		t.Fatalf("git init --bare: %s (%v)", out, err)
-	}
-	ctx := context.Background()
-	wA, err := (&workspace.Store{Root: t.TempDir()}).Create("Learn Go", "claude")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := wA.SetOrigin(ctx, bare); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := wA.SyncRemote(ctx, workspace.Credentials{}, nil); err != nil {
-		t.Fatal(err)
-	}
-	wB, err := (&workspace.Store{Root: t.TempDir()}).Clone(ctx, bare, wA.ID, workspace.Credentials{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	wA, wB := twoComputers(t)
 
 	// PC A pushes; PC B, which hasn't fetched since, then quits with its own edit.
 	if _, err := wA.SaveNotes("from A"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wA.SyncRemote(ctx, workspace.Credentials{}, nil); err != nil {
-		t.Fatal(err)
-	}
+	synced(t, wA)
 	if _, err := wB.SaveMission("from B"); err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +453,7 @@ func TestPushOnlyNeverFetches(t *testing.T) {
 	}
 	before := trackingRefs()
 
-	if err := wB.PushOnly(ctx, workspace.Credentials{}); err == nil {
+	if err := wB.PushOnly(context.Background(), workspace.Credentials{}); err == nil {
 		t.Error("PushOnly succeeded although origin moved on; want git to reject the push")
 	}
 	if after := trackingRefs(); after != before {
