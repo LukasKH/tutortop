@@ -114,23 +114,23 @@ func (ag *Agents) TrySend(w *workspace.Workspace, t workspace.Thread, m Message)
 // threadAgent so the objective's page shows it even after the learner looks
 // away, and goes when the writer does; a finish call from an ended writer is
 // ignored so it can't overwrite a retry's check or watchdog.
-func (ag *Agents) StartCheck(wsID string, c events.SandboxCheck) mcp.FinishCheck {
+func (ag *Agents) StartCheck(wsID string, c mcp.SandboxCheck) mcp.FinishCheck {
 	key := threadKey{wsID, c.Thread}
 	c.Running = true
 	ag.mu.Lock()
 	owner := ag.agents[key]
-	if c.Kind == events.CheckTask && owner == nil {
+	if c.Kind == mcp.CheckTask && owner == nil {
 		ag.mu.Unlock()
 		return func(bool) {} // writer already ended
 	}
 	if owner != nil {
 		owner.pauseWatch()
-		if c.Kind == events.CheckTask {
+		if c.Kind == mcp.CheckTask {
 			owner.check = &c
 		}
 	}
 	ag.seq++
-	events.Emit(events.CheckStatus, events.Check{Workspace: wsID, Check: c, Seq: ag.seq})
+	events.Emit(CheckStatus, CheckEvent{Workspace: wsID, Check: c, Seq: ag.seq})
 	ag.mu.Unlock()
 
 	var once sync.Once
@@ -141,17 +141,17 @@ func (ag *Agents) StartCheck(wsID string, c events.SandboxCheck) mcp.FinishCheck
 			ag.mu.Lock()
 			defer ag.mu.Unlock()
 			ta := ag.agents[key]
-			if done.Kind == events.CheckTask && ta != owner {
+			if done.Kind == mcp.CheckTask && ta != owner {
 				return // writer ended or was retried: don't touch the new one
 			}
 			if owner != nil && ta == owner {
 				ta.resumeWatch()
-				if done.Kind == events.CheckTask {
+				if done.Kind == mcp.CheckTask {
 					ta.check = &done
 				}
 			}
 			ag.seq++
-			events.Emit(events.CheckStatus, events.Check{Workspace: wsID, Check: done, Seq: ag.seq})
+			events.Emit(CheckStatus, CheckEvent{Workspace: wsID, Check: done, Seq: ag.seq})
 		})
 	}
 }
@@ -159,15 +159,15 @@ func (ag *Agents) StartCheck(wsID string, c events.SandboxCheck) mcp.FinishCheck
 // State is what a workspace's agents are doing, read at one point in the
 // sequence that numbers busy, check and question events.
 type State struct {
-	Busy      map[string]events.Busy         // the busy threads, by name
-	Checks    map[string]events.SandboxCheck // writers' latest sandbox checks, by objective
-	Questions *workspace.Questions           // the open form, or nil
-	Seq       uint64                         // also orders snapshots among themselves
+	Busy      map[string]Busy             // the busy threads, by name
+	Checks    map[string]mcp.SandboxCheck // writers' latest sandbox checks, by objective
+	Questions *workspace.Questions        // the open form, or nil
+	Seq       uint64                      // also orders snapshots among themselves
 }
 
 // State returns what w's agents are doing.
 func (ag *Agents) State(w *workspace.Workspace) State {
-	st := State{Busy: map[string]events.Busy{}, Checks: map[string]events.SandboxCheck{}}
+	st := State{Busy: map[string]Busy{}, Checks: map[string]mcp.SandboxCheck{}}
 	ag.mu.Lock()
 	defer ag.mu.Unlock()
 	ag.seq++
@@ -197,7 +197,7 @@ func (ag *Agents) SetQuestions(w *workspace.Workspace, q *workspace.Questions) e
 		return err
 	}
 	ag.seq++
-	events.Emit(events.QuestionsChanged, events.Questions{Workspace: w.ID, Questions: q, Seq: ag.seq})
+	events.Emit(QuestionsChanged, QuestionsEvent{Workspace: w.ID, Questions: q, Seq: ag.seq})
 	return nil
 }
 
@@ -541,7 +541,7 @@ func (ag *Agents) setPending(ta *threadAgent, n int) {
 		v, _ := ag.busyCount.LoadOrStore(ta.key.ws, &atomic.Int32{})
 		remaining := v.(*atomic.Int32).Add(delta)
 		ag.seq++
-		events.Emit(events.ThreadBusy, busyEvent(ta, busy, ag.seq))
+		events.Emit(ThreadBusy, busyEvent(ta, busy, ag.seq))
 		if !busy && remaining <= 0 {
 			if fn := ag.onIdle.Load(); fn != nil {
 				go (*fn)(ta.key.ws)
@@ -551,8 +551,8 @@ func (ag *Agents) setPending(ta *threadAgent, n int) {
 }
 
 // busyEvent is the thread:busy event for ta, numbered seq.
-func busyEvent(ta *threadAgent, busy bool, seq uint64) events.Busy {
-	return events.Busy{Workspace: ta.key.ws, Thread: ta.key.name, Kind: ta.thread.Kind, Objective: writerObjective(ta.thread), Busy: busy, Seq: seq}
+func busyEvent(ta *threadAgent, busy bool, seq uint64) Busy {
+	return Busy{Workspace: ta.key.ws, Thread: ta.key.name, Kind: ta.thread.Kind, Objective: writerObjective(ta.thread), Busy: busy, Seq: seq}
 }
 
 // end removes a thread's agent, closes its CLI and shows its thread idle,
@@ -589,8 +589,8 @@ type threadAgent struct {
 	checks    atomic.Int32  // running sandbox checks pausing the watchdog
 
 	// Guarded by Agents.mu.
-	pending int                  // messages queued or being answered; the thread is busy while it's above 0
-	check   *events.SandboxCheck // a writer's latest sandbox check of its task
+	pending int               // messages queued or being answered; the thread is busy while it's above 0
+	check   *mcp.SandboxCheck // a writer's latest sandbox check of its task
 }
 
 // opened reports whether the CLI is open, without blocking.

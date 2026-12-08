@@ -23,6 +23,12 @@ import (
 	"github.com/adrg/xdg"
 )
 
+// SandboxChanged tells that Docker Desktop started booting or finished doing so.
+const SandboxChanged events.Name[SandboxEvent] = "sandbox:changed"
+
+// SandboxEvent is the payload of SandboxChanged.
+type SandboxEvent struct{}
+
 // Services are the app's Wails services, one per area. main.go registers
 // each; their exported methods are the frontend's API.
 type Services struct {
@@ -52,7 +58,7 @@ func New(browser copilot.Browser) (*Services, error) {
 	}
 	runner := sandbox.New()
 	runner.OnStartingChange(func() {
-		events.Emit(events.SandboxChanged, events.Sandbox{})
+		events.Emit(SandboxChanged, SandboxEvent{})
 	})
 	tools, err := mcp.Start(runner, mcp.NewLinkChecker(nil))
 	if err != nil {

@@ -70,7 +70,7 @@ func TestWriterEndsAfterItsTurn(t *testing.T) {
 		t.Fatalf("writer resumed %q", turn.s.opts.ResumeID)
 	}
 	queue(t, ag, w, writer, "write again")
-	ag.StartCheck(w.ID, events.SandboxCheck{Kind: events.CheckTask, Thread: writer.String(), Title: "Wrap errors"})
+	ag.StartCheck(w.ID, mcp.SandboxCheck{Kind: mcp.CheckTask, Thread: writer.String(), Title: "Wrap errors"})
 	st := ag.State(w)
 	if b := st.Busy[writer.String()]; !b.Busy || b.Kind != workspace.WriterKind || b.Objective != "go.errors" || !st.Checks["go.errors"].Running {
 		t.Fatalf("busy %+v, checks %+v", st.Busy, st.Checks)
@@ -121,8 +121,8 @@ func TestStuckWriterIsEnded(t *testing.T) {
 	if !ag.State(w).Busy[writer.String()].Busy {
 		t.Fatal("ended while receiving events")
 	}
-	first := ag.StartCheck(w.ID, events.SandboxCheck{Kind: events.CheckTask, Thread: writer.String(), Title: "Wrap errors"})
-	second := ag.StartCheck(w.ID, events.SandboxCheck{Kind: events.CheckTask, Thread: writer.String(), Title: "Wrap errors"})
+	first := ag.StartCheck(w.ID, mcp.SandboxCheck{Kind: mcp.CheckTask, Thread: writer.String(), Title: "Wrap errors"})
+	second := ag.StartCheck(w.ID, mcp.SandboxCheck{Kind: mcp.CheckTask, Thread: writer.String(), Title: "Wrap errors"})
 	time.Sleep(2 * ag.writerIdle)
 	first.Fail()
 	// A second overlapping check keeps the watchdog paused until it finishes too.
@@ -212,7 +212,7 @@ func TestWriterWatchdogAndChecksRaceSafely(t *testing.T) {
 
 	// Stopping writer 1 while its check is running and retrying starts writer 2;
 	// writer 1's late finish call must not touch writer 2.
-	finishOld := ag.StartCheck(w.ID, events.SandboxCheck{Kind: events.CheckTask, Thread: writer.String(), Title: "Old check"})
+	finishOld := ag.StartCheck(w.ID, mcp.SandboxCheck{Kind: mcp.CheckTask, Thread: writer.String(), Title: "Old check"})
 	ag.stop(w.ID, writer)
 	queue(t, ag, w, writer, "write again")
 	second := fake.next(t)
@@ -228,7 +228,7 @@ func TestWriterWatchdogAndChecksRaceSafely(t *testing.T) {
 	busy := recordBusy(t)
 	queue(t, ag, w, workspace.PlanThread, "setup rust")
 	planTurn := fake.next(t)
-	finishToolchain := ag.StartCheck(w.ID, events.SandboxCheck{Kind: events.CheckToolchain, Thread: workspace.PlanThread.String(), Title: "Rust"})
+	finishToolchain := ag.StartCheck(w.ID, mcp.SandboxCheck{Kind: mcp.CheckToolchain, Thread: workspace.PlanThread.String(), Title: "Rust"})
 	ag.EndWorkspace(w.ID)
 	planTurn.end(nil)
 	finishToolchain.Fail()
@@ -769,9 +769,9 @@ func TestRewriteAfterGateLifecycle(t *testing.T) {
 func TestQuestionsAreOrderedWithSnapshots(t *testing.T) {
 	ag, _, w := newHeldAgents(t)
 	var mu sync.Mutex
-	var sent []events.Questions
+	var sent []QuestionsEvent
 	events.SetEmitter(func(_ string, data any) {
-		if q, ok := data.(events.Questions); ok {
+		if q, ok := data.(QuestionsEvent); ok {
 			mu.Lock()
 			sent = append(sent, q)
 			mu.Unlock()
@@ -946,9 +946,9 @@ func failures(w *workspace.Workspace, thread workspace.Thread) (n int) {
 // sent during a test.
 type busyEvents struct {
 	mu      sync.Mutex
-	latest  map[string]bool                // by thread
-	current map[string]events.Working      // by thread
-	checks  map[string]events.SandboxCheck // by thread
+	latest  map[string]bool             // by thread
+	current map[string]Working          // by thread
+	checks  map[string]mcp.SandboxCheck // by thread
 }
 
 // recordBusy records the thread:busy, thread:working and check:status events
@@ -957,20 +957,20 @@ func recordBusy(t *testing.T) *busyEvents {
 	t.Helper()
 	b := &busyEvents{
 		latest:  map[string]bool{},
-		current: map[string]events.Working{},
-		checks:  map[string]events.SandboxCheck{},
+		current: map[string]Working{},
+		checks:  map[string]mcp.SandboxCheck{},
 	}
 	events.SetEmitter(func(_ string, data any) {
 		switch e := data.(type) {
-		case events.Busy:
+		case Busy:
 			b.mu.Lock()
 			b.latest[e.Thread] = e.Busy
 			b.mu.Unlock()
-		case events.Working:
+		case Working:
 			b.mu.Lock()
 			b.current[e.Thread] = e
 			b.mu.Unlock()
-		case events.Check:
+		case CheckEvent:
 			b.mu.Lock()
 			b.checks[e.Check.Thread] = e.Check
 			b.mu.Unlock()
@@ -981,7 +981,7 @@ func recordBusy(t *testing.T) *busyEvents {
 }
 
 // check is the last check:status sent for a thread.
-func (b *busyEvents) check(thread string) (events.SandboxCheck, bool) {
+func (b *busyEvents) check(thread string) (mcp.SandboxCheck, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	c, ok := b.checks[thread]
@@ -989,7 +989,7 @@ func (b *busyEvents) check(thread string) (events.SandboxCheck, bool) {
 }
 
 // working is the last thread:working state sent for a thread.
-func (b *busyEvents) working(thread string) events.Working {
+func (b *busyEvents) working(thread string) Working {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.current[thread]

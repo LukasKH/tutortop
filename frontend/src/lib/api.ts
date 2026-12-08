@@ -11,9 +11,16 @@ import * as update from "@bindings/github.com/LukasKH/tutortop/internal/update";
 import type { Feedback, WorkspaceSnapshot as SnapshotWithNulls } from "@bindings/github.com/LukasKH/tutortop/internal/app";
 import type { AgentSetup, Environment, Prefs, ProviderStatus } from "@bindings/github.com/LukasKH/tutortop/internal/settings";
 import type { Completion, DeviceCode, Setup, Subscription, Suggestion } from "@bindings/github.com/LukasKH/tutortop/internal/copilot";
-import type { Account, DeviceCode as GitHubDeviceCode, RemoteWorkspace, WorkspaceStatus } from "@bindings/github.com/LukasKH/tutortop/internal/github";
+import type {
+  Account,
+  DeviceCode as GitHubDeviceCode,
+  RemoteWorkspace,
+  SyncEvent,
+  WorkspaceStatus,
+} from "@bindings/github.com/LukasKH/tutortop/internal/github";
 import type { State } from "@bindings/github.com/LukasKH/tutortop/internal/update";
-import type { Busy, SandboxCheck, Sync, Working } from "@bindings/github.com/LukasKH/tutortop/internal/events";
+import type { Busy, Working } from "@bindings/github.com/LukasKH/tutortop/internal/agent/threads";
+import type { SandboxCheck } from "@bindings/github.com/LukasKH/tutortop/internal/mcp";
 import type { Diagnosis, Limit, Model } from "@bindings/github.com/LukasKH/tutortop/internal/agent";
 import type { Activity, ChatItem, LessonDetail, QuizResult, Source, Summary, TaskDetail } from "@bindings/github.com/LukasKH/tutortop/internal/workspace";
 import type * as workspace from "@bindings/github.com/LukasKH/tutortop/internal/workspace";
@@ -32,7 +39,8 @@ export {
   TaskSize,
   ThreadKind,
 } from "@bindings/github.com/LukasKH/tutortop/internal/workspace";
-export { CheckKind, SyncState } from "@bindings/github.com/LukasKH/tutortop/internal/events";
+export { CheckKind } from "@bindings/github.com/LukasKH/tutortop/internal/mcp";
+export { SyncState } from "@bindings/github.com/LukasKH/tutortop/internal/github";
 export { Status } from "@bindings/github.com/LukasKH/tutortop/internal/sandbox";
 export { SyncMode } from "@bindings/github.com/LukasKH/tutortop/internal/settings";
 export { Phase } from "@bindings/github.com/LukasKH/tutortop/internal/update";
@@ -81,7 +89,7 @@ export type {
   Subscription,
   Suggestion,
   Summary,
-  Sync,
+  SyncEvent,
   TaskDetail,
   TestResult,
   Working,

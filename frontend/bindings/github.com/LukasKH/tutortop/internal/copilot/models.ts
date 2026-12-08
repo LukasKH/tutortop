@@ -37,6 +37,16 @@ export interface DeviceCode {
     "verificationUri": string;
 }
 
+/**
+ * InstallEvent is the payload of Installed.
+ */
+export interface InstallEvent {
+    /**
+     * why it failed; "" if it worked
+     */
+    "error"?: string;
+}
+
 export interface Position {
     "line": number;
     "character": number;

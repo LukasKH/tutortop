@@ -19,10 +19,33 @@ import (
 	"sync"
 	"time"
 
-	"github.com/LukasKH/tutortop/internal/events"
 	"github.com/LukasKH/tutortop/internal/sandbox"
 	"github.com/LukasKH/tutortop/internal/workspace"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// SandboxCheck is a check in the sandbox that an agent waits for and the
+// learner watches: a writer's new task in the quality gate, or a language a
+// chat sets up with set_toolchain. app.WorkspaceSnapshot.Checks keeps
+// writers' latest ones.
+type SandboxCheck struct {
+	Kind CheckKind `json:"kind"`
+	// Thread is the thread whose agent waits for it: an objective's writer
+	// for a task, the chat that called set_toolchain for a toolchain.
+	Thread string `json:"thread"`
+	// Objective is, for a task, the objective whose writer checks it.
+	Objective string `json:"objective,omitempty"`
+	Title     string `json:"title"`
+	Running   bool   `json:"running"`
+	Passed    bool   `json:"passed"`
+}
+
+// CheckKind is what a SandboxCheck checks.
+type CheckKind string
+
+const (
+	CheckTask      CheckKind = "task"      // a writer's new task, in the quality gate
+	CheckToolchain CheckKind = "toolchain" // a language a chat sets up with set_toolchain
 )
 
 // UI shows the learner what a thread's tools start, in order with what its
@@ -30,7 +53,7 @@ import (
 type UI interface {
 	// StartCheck reports a sandbox check as running and returns a
 	// FinishCheck that reports it finished.
-	StartCheck(wsID string, c events.SandboxCheck) FinishCheck
+	StartCheck(wsID string, c SandboxCheck) FinishCheck
 	// SetQuestions saves the form a thread asks the learner, or clears it
 	// (nil), and shows it.
 	SetQuestions(w *workspace.Workspace, q *workspace.Questions) error

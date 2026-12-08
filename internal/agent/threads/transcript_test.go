@@ -48,7 +48,7 @@ func TestTranscriptShowsWorkingLive(t *testing.T) {
 	}
 	tr.endTurn()
 
-	want := []events.Working{
+	want := []Working{
 		{Thinking: "Reading "},
 		{Thinking: "Reading your notes"},
 		{Thinking: "Reading your notes", Preparing: "Drafting your plan"},
@@ -155,19 +155,19 @@ func TestTranscriptCloseSavesStreamedTextAndIgnoresLateEvents(t *testing.T) {
 
 // captureWorking collects the workspace's thread:working events until the
 // test ends.
-func captureWorking(t *testing.T, wsID string) func() []events.Working {
+func captureWorking(t *testing.T, wsID string) func() []Working {
 	t.Helper()
 	var mu sync.Mutex
-	var got []events.Working
+	var got []Working
 	events.SetEmitter(func(name string, data any) {
-		if w, ok := data.(events.Working); ok && name == string(events.ThreadWorking) && w.Workspace == wsID {
+		if w, ok := data.(Working); ok && name == string(ThreadWorking) && w.Workspace == wsID {
 			mu.Lock()
 			got = append(got, w)
 			mu.Unlock()
 		}
 	})
 	t.Cleanup(func() { events.SetEmitter(nil) })
-	return func() []events.Working {
+	return func() []Working {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(got)

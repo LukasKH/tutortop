@@ -95,6 +95,7 @@ To add a way out, change the rule in `.golangci.yml` in the same commit and say 
 Imports point down the layers in [docs/architecture.md](docs/architecture.md#packages) **(lint: depguard)**:
 
 - Nothing in `internal/` imports `internal/app`.
+- `internal/events` imports no other internal package.
 - `internal/mcp` imports neither `internal/agent` nor `internal/agent/threads`; it calls back through `mcp.UI`.
 - `internal/workspace` imports none of `internal/events`, `internal/mcp`, `internal/agent` and `internal/agent/threads`.
 - `internal/sandbox` and `internal/agent` import only the leaf helpers (`decode`, `text`, `atomicfile`, `subproc`, `shellpath`).

@@ -45,14 +45,36 @@ type Account struct {
 	Problem      string            `json:"problem,omitempty"`
 }
 
+// SyncState is where a workspace's GitHub sync is.
+type SyncState string
+
+const (
+	StateLocal    SyncState = "local"    // not linked to a GitHub repository
+	StateSynced   SyncState = "synced"   // linked and up to date
+	StateSyncing  SyncState = "syncing"  // sync currently in progress
+	StateConflict SyncState = "conflict" // diverged with conflicting edits; needs user choice
+	StateError    SyncState = "error"    // last sync failed (e.g. offline)
+)
+
+// SyncChanged notifies the frontend of a GitHub sync account or workspace change.
+const SyncChanged events.Name[SyncEvent] = "sync:changed"
+
+// SyncEvent is the payload of SyncChanged. Status is set for a single workspace
+// update, Deleted names a removed workspace, and both empty signals an account
+// or sync mode change.
+type SyncEvent struct {
+	Status  *WorkspaceStatus `json:"status,omitempty"`
+	Deleted string           `json:"deleted,omitempty"`
+}
+
 // WorkspaceStatus is one workspace's GitHub sync state for the UI.
 type WorkspaceStatus struct {
-	WorkspaceID  string           `json:"workspaceId"`
-	State        events.SyncState `json:"state"`
-	RepoURL      string           `json:"repoUrl,omitempty"`
-	LastSyncedAt time.Time        `json:"lastSyncedAt,omitzero"`
-	Error        string           `json:"error,omitempty"`
-	Conflicts    []string         `json:"conflicts"`
+	WorkspaceID  string    `json:"workspaceId"`
+	State        SyncState `json:"state"`
+	RepoURL      string    `json:"repoUrl,omitempty"`
+	LastSyncedAt time.Time `json:"lastSyncedAt,omitzero"`
+	Error        string    `json:"error,omitempty"`
+	Conflicts    []string  `json:"conflicts"`
 }
 
 // Service serves GitHub sync to the frontend: signing in, linking and syncing
@@ -113,7 +135,7 @@ func (s *Service) FinishSignIn(ctx context.Context) (Account, error) {
 	if err != nil {
 		return Account{}, err
 	}
-	events.Emit(events.SyncChanged, events.Sync{})
+	events.Emit(SyncChanged, SyncEvent{})
 	return Account{
 		Configured:   true,
 		GitInstalled: workspace.GitAvailable(),
@@ -138,7 +160,7 @@ func (s *Service) SignOut() error {
 		prefs.SyncMode = settings.SyncOff
 		_ = s.sync.settings.Save(prefs) // best effort; token is already removed
 	}
-	events.Emit(events.SyncChanged, events.Sync{})
+	events.Emit(SyncChanged, SyncEvent{})
 	return nil
 }
 
@@ -149,17 +171,17 @@ func (s *Service) WorkspaceStatus(wsID string) WorkspaceStatus {
 	}
 	w, err := s.sync.store.Open(wsID)
 	if err != nil {
-		return normalizeStatus(WorkspaceStatus{WorkspaceID: wsID, State: events.StateLocal})
+		return normalizeStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateLocal})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	origin := w.OriginURL(ctx)
 	if origin == "" {
-		return normalizeStatus(WorkspaceStatus{WorkspaceID: wsID, State: events.StateLocal})
+		return normalizeStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateLocal})
 	}
 	return normalizeStatus(WorkspaceStatus{
 		WorkspaceID: wsID,
-		State:       events.StateSynced,
+		State:       StateSynced,
 		RepoURL:     s.sync.api.repoHTMLURL(origin),
 	})
 }
@@ -197,7 +219,7 @@ func (s *Service) UnlinkWorkspace(ctx context.Context, wsID string) (WorkspaceSt
 	if err := w.RemoveOrigin(ctx); err != nil {
 		return WorkspaceStatus{}, err
 	}
-	return s.sync.setStatus(WorkspaceStatus{WorkspaceID: wsID, State: events.StateLocal}), nil
+	return s.sync.setStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateLocal}), nil
 }
 
 // SyncWorkspace syncs one workspace. In SyncAll mode it links unlinked
@@ -233,7 +255,7 @@ func (s *Service) ResolveConflict(ctx context.Context, wsID string, choice works
 	}
 	repoURL := repo.HTMLURL
 	prev, hadPrev := s.sync.cachedStatus(wsID)
-	s.sync.setStatus(WorkspaceStatus{WorkspaceID: wsID, State: events.StateSyncing, RepoURL: repoURL})
+	s.sync.setStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateSyncing, RepoURL: repoURL})
 	res, err := w.ResolveConflict(ctx, s.sync.gitCredentials(rec.Token), choice, s.sync.idleCheck(wsID))
 	if res.Pulled {
 		// Refresh the UI for the merge on disk even if the push then failed.
@@ -247,7 +269,7 @@ func (s *Service) ResolveConflict(ctx context.Context, wsID string, choice works
 	}
 	return s.sync.setStatus(WorkspaceStatus{
 		WorkspaceID:  wsID,
-		State:        events.StateSynced,
+		State:        StateSynced,
 		RepoURL:      repoURL,
 		LastSyncedAt: time.Now(),
 	}), nil

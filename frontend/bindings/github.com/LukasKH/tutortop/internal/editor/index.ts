@@ -7,5 +7,6 @@ export {
 };
 
 export type {
+    LSPEvent,
     LanguageServerInfo
 } from "./models.js";

@@ -44,21 +44,6 @@ type toolchainInput struct {
 	TimeoutSeconds int           `json:"timeoutSeconds,omitempty" jsonschema:"optional; see the tool's description"`
 }
 
-func (in toolchainInput) spec() sandbox.ToolchainSpec {
-	return sandbox.ToolchainSpec{
-		Language:       in.Language,
-		Name:           in.Name,
-		EditorLanguage: in.EditorLanguage,
-		Dockerfile:     in.Dockerfile,
-		TestCommand:    in.TestCommand,
-		TestFiles:      in.TestFiles,
-		LanguageServer: in.LanguageServer,
-		ExtraFiles:     in.ExtraFiles,
-		MemoryMB:       in.MemoryMB,
-		TimeoutSeconds: in.TimeoutSeconds,
-	}
-}
-
 type toolchainExample struct {
 	Solution sandbox.Files `json:"solution" jsonschema:"filename -> content"`
 	Tests    sandbox.Files `json:"tests" jsonschema:"filename -> content, named to match testFiles"`
@@ -67,7 +52,18 @@ type toolchainExample struct {
 // setToolchain saves a language only once its example passes in the sandbox.
 // The learner watches the check like a task's quality gate.
 func (t *threadTools) setToolchain(ctx context.Context, req *mcpsdk.CallToolRequest, in setToolchainInput) (*mcpsdk.CallToolResult, any, error) {
-	spec := in.Toolchain.spec()
+	spec := sandbox.ToolchainSpec{
+		Language:       in.Toolchain.Language,
+		Name:           in.Toolchain.Name,
+		EditorLanguage: in.Toolchain.EditorLanguage,
+		Dockerfile:     in.Toolchain.Dockerfile,
+		TestCommand:    in.Toolchain.TestCommand,
+		TestFiles:      in.Toolchain.TestFiles,
+		LanguageServer: in.Toolchain.LanguageServer,
+		ExtraFiles:     in.Toolchain.ExtraFiles,
+		MemoryMB:       in.Toolchain.MemoryMB,
+		TimeoutSeconds: in.Toolchain.TimeoutSeconds,
+	}
 	tc, err := spec.Toolchain()
 	if err != nil {
 		return nil, nil, err
@@ -76,7 +72,7 @@ func (t *threadTools) setToolchain(ctx context.Context, req *mcpsdk.CallToolRequ
 		return nil, nil, fmt.Errorf("%s is built in; use it directly", tc.Language)
 	}
 	defer keepAlive(ctx, req, "setting up "+tc.Name+" sandbox")()
-	finish := t.ui.StartCheck(t.w.ID, events.SandboxCheck{Kind: events.CheckToolchain, Thread: t.thread.String(), Title: tc.Name})
+	finish := t.ui.StartCheck(t.w.ID, SandboxCheck{Kind: CheckToolchain, Thread: t.thread.String(), Title: tc.Name})
 	report, err := t.checkToolchain(ctx, tc, in.Example)
 	var lspErr error
 	if err == nil && report == "" && len(tc.LanguageServer) > 0 {

@@ -35,7 +35,7 @@ Each package is named after the part of the app it represents, so a name says wh
 - `internal/settings` keeps the app-wide settings in `settings.yaml` (`settings.Store`) and serves the Settings screen (`settings.Service`).
 - `internal/sandbox` runs tests in a Docker or Podman container built for the task's toolchain. It also runs the quality gate for new tasks and the language servers' processes.
 - `internal/workspace` stores one topic as plain files and a git repo in `~/Tutortop/<id>`, with app-managed files (hidden tests, quiz answers) under `.tutortop/private/`. It imports no agent package and not Wails, but keeps some state for them: writer generations, each machine's resume ids, and validation errors that name MCP tools. It stores values `sandbox` defines (`Files`, `Result`, `ToolchainSpec`), so it sits above `sandbox`. `.tutortop/workspace.json` records the format of the workspace's files (`workspace.FormatVersion`); `Store.Open` refuses a workspace saved by a newer version, since with GitHub sync two computers can run different versions on the same files. Raise it when a change to the files would confuse an older build. Git signs in only to the host in the `workspace.Credentials` `github` passes with its token.
-- `internal/events` holds every event Go sends the frontend (see [Events from Go](#events-from-go)).
+- `internal/events` is the typed event bus (`Name[T]`, `Emit`, `SetEmitter`) plus the shared `WorkspaceChanged` event. It imports no other internal package **(lint)**; each owning package defines its own event names and payloads (see [Events from Go](#events-from-go)).
 - `internal/update` checks for, downloads and installs Tutortop releases through Wails' updater, which `main.go` hands it. `update.Updater` does the work; `update.Service` serves it to the frontend.
 - Leaf helpers, importable from anywhere: `internal/decode` turns JSON, YAML and XML into typed values (`decode.JSON[T]`, ...); `internal/atomicfile` writes a file through a temp file and a rename; `internal/subproc` configures an `*exec.Cmd` (hides console windows on Windows) without starting it; `internal/text` and `internal/shellpath` are small helpers.
 - `frontend/src/lib/api.ts` wraps the generated bindings and events; components import from it. A few modules use the Wails runtime directly: links open in the browser, the settings pick a folder and copy the Copilot sign-in code, the window zooms, and the language client listens to its event outside React. The frontend's own layout is described under [Frontend](#frontend).
@@ -92,33 +92,33 @@ The bindings are generated, and committed. After changing an exported method or 
 
 Some things start on the Go side. The agent streams a reply, a writer publishes a task, a sandbox check finishes, a language server answers. Go emits an event for each one, and the frontend listens.
 
-All events live in `internal/events`, apart from the services: a service, a thread agent or an MCP tool may send any of them. Each has a payload struct, a name constant in `namespace:name` form whose type names the payload (`ChatMessage Name[Chat] = "chat:message"`, named as the frontend's `AppEvents.ChatMessage`), and an `application.RegisterEvent[Payload](string(name))` call in `main.go`'s `registerEvents`. Registering does two things: the binding generator writes the names to `frontend/bindings/events` and types each event's data in TypeScript, and Wails drops an event whose data has the wrong type.
+Each package defines the names and payload structs for the events it emits, using `events.Name[Payload]` (`ChatMessage events.Name[ChatEvent] = "chat:message"`, named as the frontend's `AppEvents.ChatMessage`). Only `events.WorkspaceChanged` lives in `internal/events`, since several packages emit it. `main.go`'s `registerEvents` is the catalogue that calls `application.RegisterEvent[Payload](string(name))` for every event. Registering does two things: the binding generator writes the names to `frontend/bindings/events` and types each event's data in TypeScript, and Wails drops an event whose data has the wrong type.
 
 | Event | Payload | Sent when |
 | --- | --- | --- |
-| `chat:message` | `events.Chat` | a chat message is added or updated, including each streamed piece of a reply |
-| `thread:busy` | `events.Busy` | a thread's tutor or writer starts or stops working; carries the thread's kind and a writer's objective |
-| `thread:working` | `events.Working` | a thread's agent reasons or starts writing a long tool call, or a message, tool call or the turn's end clears that; never saved |
-| `check:status` | `events.Check` | a sandbox check (`events.SandboxCheck`) started or finished: a writer's new task in the quality gate, or a language a chat sets up |
-| `task:published` | `events.Task` | a writer published a task |
-| `lesson:published` | `events.Lesson` | a writer published a lesson |
-| `questions:changed` | `events.Questions` | the tutor called `ask_user`, or the learner answered or dismissed the questions (`null`) |
+| `chat:message` | `threads.ChatEvent` | a chat message is added or updated, including each streamed piece of a reply |
+| `thread:busy` | `threads.Busy` | a thread's tutor or writer starts or stops working; carries the thread's kind and a writer's objective |
+| `thread:working` | `threads.Working` | a thread's agent reasons or starts writing a long tool call, or a message, tool call or the turn's end clears that; never saved |
+| `check:status` | `threads.CheckEvent` | a sandbox check (`mcp.SandboxCheck`) started or finished: a writer's new task in the quality gate, or a language a chat sets up |
+| `task:published` | `mcp.TaskEvent` | a writer published a task |
+| `lesson:published` | `mcp.LessonEvent` | a writer published a lesson |
+| `questions:changed` | `threads.QuestionsEvent` | the tutor called `ask_user`, or the learner answered or dismissed the questions (`null`) |
 | `workspace:changed` | `events.Workspace` | anything else in the workspace changed; the frontend reloads it |
 | `curriculum:proposed` | `events.Workspace` | the tutor proposed a curriculum |
-| `lsp:message` | `events.LSP` | a language server sent a message, or stopped |
-| `sync:changed` | `events.Sync` | GitHub account or a workspace's sync state changed |
-| `copilot:installed` | `events.Install` | Copilot's install finished; Settings checks it again |
-| `sandbox:changed` | `events.Sandbox` | Docker Desktop started or stopped starting; the frontend checks the environment again |
+| `lsp:message` | `editor.LSPEvent` | a language server sent a message, or stopped |
+| `sync:changed` | `github.SyncEvent` | GitHub account or a workspace's sync state changed |
+| `copilot:installed` | `copilot.InstallEvent` | Copilot's install finished; Settings checks it again |
+| `sandbox:changed` | `app.SandboxEvent` | Docker Desktop started or stopped starting; the frontend checks the environment again |
 | `update:changed` | `update.State` | an update check, download or install moved on |
 
-Go code sends with `events.Emit(name, payload)`. Because the name's type carries the payload type, `events.Emit(events.ChatMessage, events.Busy{...})` doesn't compile. `main.go` wires `events.SetEmitter` to Wails; tests leave it unset and `Emit` does nothing, so tests check what changed through the services' methods.
+Go code sends with `events.Emit(name, payload)`. Because the name's type carries the payload type, `events.Emit(threads.ChatMessage, threads.Busy{...})` doesn't compile. `main.go` wires `events.SetEmitter` to Wails; tests leave it unset and `Emit` does nothing, so tests check what changed through the services' methods.
 
 In the frontend, `useEvent(AppEvents.ChatMessage, (ev) => ...)` listens for as long as the component is mounted. Most payloads carry the workspace id, and views ignore events for other workspaces.
 
 To add an event:
 
-1. `internal/events/events.go`: the payload struct and the name constant (`Name[Payload]`), plus its `application.RegisterEvent` line in `main.go`'s `registerEvents`.
-2. Call `events.Emit(events.<Name>, payload)` where it happens. If the snapshot also carries the state it changes, number it from `Agents.seq` under `Agents.mu` in `internal/agent/threads/agents.go`, as `setPending` does.
+1. In the emitting package: define the payload struct and name constant (`events.Name[Payload]`), plus its `application.RegisterEvent` line in `main.go`'s `registerEvents`.
+2. Call `events.Emit(<Name>, payload)` where it happens. If the snapshot also carries the state it changes, number it from `Agents.seq` under `Agents.mu` in `internal/agent/threads/agents.go`, as `setPending` does.
 3. Add it to the table above.
 4. Run `wails3 generate bindings -clean=true -ts -i`, then listen in the frontend ([Frontend](#frontend), "An event").
 

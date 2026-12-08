@@ -104,7 +104,7 @@ func (s *Syncer) cloneRemote(ctx context.Context, r RemoteWorkspace, token strin
 	}
 	s.setStatus(WorkspaceStatus{
 		WorkspaceID:  w.ID,
-		State:        events.StateSynced,
+		State:        StateSynced,
 		RepoURL:      r.htmlURL,
 		LastSyncedAt: time.Now(),
 	})

@@ -129,7 +129,7 @@ func (s *Syncer) syncWorkspace(ctx context.Context, w *workspace.Workspace, rec 
 		if mode == settings.SyncAll {
 			return s.linkAndSync(ctx, w, rec, trigger)
 		}
-		return normalizeStatus(WorkspaceStatus{WorkspaceID: w.ID, State: events.StateLocal}), nil
+		return normalizeStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateLocal}), nil
 	}
 	repo, err := s.verifyOrigin(ctx, w, rec)
 	if err != nil {
@@ -161,7 +161,7 @@ func (s *Syncer) verifyOrigin(ctx context.Context, w *workspace.Workspace, rec t
 }
 
 func (s *Syncer) linkAndSync(ctx context.Context, w *workspace.Workspace, rec tokenRecord, trigger syncTrigger) (WorkspaceStatus, error) {
-	s.setStatus(WorkspaceStatus{WorkspaceID: w.ID, State: events.StateSyncing})
+	s.setStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateSyncing})
 	repo, err := s.api.ensureRepo(ctx, rec.Token, rec.User, w.ID, w.Meta.Title)
 	if err != nil {
 		return s.failStatus(w.ID, "", err), err
@@ -186,7 +186,7 @@ func (s *Syncer) linkAndSync(ctx context.Context, w *workspace.Workspace, rec to
 func (s *Syncer) syncLinked(ctx context.Context, w *workspace.Workspace, token, repoURL string, trigger syncTrigger) (WorkspaceStatus, error) {
 	prev, hadPrev := s.cachedStatus(w.ID)
 	repoURL = cmp.Or(repoURL, prev.RepoURL)
-	s.setStatus(WorkspaceStatus{WorkspaceID: w.ID, State: events.StateSyncing, RepoURL: repoURL})
+	s.setStatus(WorkspaceStatus{WorkspaceID: w.ID, State: StateSyncing, RepoURL: repoURL})
 
 	res, err := w.SyncRemote(ctx, s.gitCredentials(token), s.idleCheck(w.ID))
 	if res.Pulled {
@@ -200,7 +200,7 @@ func (s *Syncer) syncLinked(ctx context.Context, w *workspace.Workspace, token, 
 	if errors.Is(err, workspace.ErrConflict) {
 		st := s.setStatus(WorkspaceStatus{
 			WorkspaceID: w.ID,
-			State:       events.StateConflict,
+			State:       StateConflict,
 			RepoURL:     repoURL,
 			Error:       "Conflicting edits on another device. Choose which version to keep.",
 			Conflicts:   res.Conflicts,
@@ -212,7 +212,7 @@ func (s *Syncer) syncLinked(ctx context.Context, w *workspace.Workspace, token, 
 	}
 	return s.setStatus(WorkspaceStatus{
 		WorkspaceID:  w.ID,
-		State:        events.StateSynced,
+		State:        StateSynced,
 		RepoURL:      repoURL,
 		LastSyncedAt: time.Now(),
 	}), nil
@@ -225,8 +225,8 @@ func (s *Syncer) syncLinked(ctx context.Context, w *workspace.Workspace, token, 
 func (s *Syncer) deferBusy(wsID string, prev WorkspaceStatus, hadPrev bool, repoURL string, trigger syncTrigger) (WorkspaceStatus, error) {
 	s.sched.markPendingBusy(wsID)
 	restored := prev
-	if !hadPrev || prev.State == events.StateSyncing {
-		restored = WorkspaceStatus{WorkspaceID: wsID, State: events.StateSynced, RepoURL: repoURL}
+	if !hadPrev || prev.State == StateSyncing {
+		restored = WorkspaceStatus{WorkspaceID: wsID, State: StateSynced, RepoURL: repoURL}
 	}
 	st := s.setStatus(restored)
 	if trigger == manualSync {
@@ -253,21 +253,14 @@ func (s *Syncer) setStatus(st WorkspaceStatus) WorkspaceStatus {
 	s.mu.Lock()
 	s.statuses[st.WorkspaceID] = st
 	s.mu.Unlock()
-	events.Emit(events.SyncChanged, events.Sync{
-		Workspace:    st.WorkspaceID,
-		State:        st.State,
-		RepoURL:      st.RepoURL,
-		LastSyncedAt: st.LastSyncedAt,
-		Error:        st.Error,
-		Conflicts:    st.Conflicts,
-	})
+	events.Emit(SyncChanged, SyncEvent{Status: &st})
 	return st
 }
 
 func (s *Syncer) failStatus(wsID, repoURL string, err error) WorkspaceStatus {
 	return s.setStatus(WorkspaceStatus{
 		WorkspaceID: wsID,
-		State:       events.StateError,
+		State:       StateError,
 		RepoURL:     repoURL,
 		Error:       err.Error(),
 	})

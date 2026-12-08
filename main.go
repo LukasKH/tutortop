@@ -11,6 +11,7 @@ import (
 	"github.com/LukasKH/tutortop/internal/editor"
 	"github.com/LukasKH/tutortop/internal/events"
 	"github.com/LukasKH/tutortop/internal/github"
+	"github.com/LukasKH/tutortop/internal/mcp"
 	"github.com/LukasKH/tutortop/internal/shellpath"
 	"github.com/LukasKH/tutortop/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -72,9 +73,7 @@ func main() {
 	// Wired after application.New so Support reflects whether Wails' updater
 	// initialized cleanly, and internal/app stays independent of Wails.
 	engine, support := newWailsUpdater(wails)
-	updater := update.New(engine, support, func(s update.State) {
-		events.Emit(events.UpdateChanged, s)
-	})
+	updater := update.New(engine, support)
 	wails.RegisterService(application.NewService(update.NewService(updater)))
 	updater.Start()
 	services.Start()
@@ -118,20 +117,20 @@ func main() {
 // generated bindings type them in TypeScript and Wails rejects emits with the
 // wrong type.
 func registerEvents() {
-	application.RegisterEvent[events.Chat](string(events.ChatMessage))
-	application.RegisterEvent[events.Busy](string(events.ThreadBusy))
-	application.RegisterEvent[events.Working](string(events.ThreadWorking))
-	application.RegisterEvent[events.Check](string(events.CheckStatus))
-	application.RegisterEvent[events.Task](string(events.TaskPublished))
-	application.RegisterEvent[events.Lesson](string(events.LessonPublished))
-	application.RegisterEvent[events.Questions](string(events.QuestionsChanged))
-	application.RegisterEvent[events.LSP](string(events.LSPMessage))
+	application.RegisterEvent[threads.ChatEvent](string(threads.ChatMessage))
+	application.RegisterEvent[threads.Busy](string(threads.ThreadBusy))
+	application.RegisterEvent[threads.Working](string(threads.ThreadWorking))
+	application.RegisterEvent[threads.CheckEvent](string(threads.CheckStatus))
+	application.RegisterEvent[mcp.TaskEvent](string(mcp.TaskPublished))
+	application.RegisterEvent[mcp.LessonEvent](string(mcp.LessonPublished))
+	application.RegisterEvent[threads.QuestionsEvent](string(threads.QuestionsChanged))
+	application.RegisterEvent[editor.LSPEvent](string(editor.LSPMessage))
 	application.RegisterEvent[events.Workspace](string(events.WorkspaceChanged))
-	application.RegisterEvent[events.Workspace](string(events.CurriculumProposed))
-	application.RegisterEvent[events.Install](string(events.CopilotInstalled))
-	application.RegisterEvent[events.Sandbox](string(events.SandboxChanged))
-	application.RegisterEvent[update.State](string(events.UpdateChanged))
-	application.RegisterEvent[events.Sync](string(events.SyncChanged))
+	application.RegisterEvent[events.Workspace](string(mcp.CurriculumProposed))
+	application.RegisterEvent[copilot.InstallEvent](string(copilot.Installed))
+	application.RegisterEvent[app.SandboxEvent](string(app.SandboxChanged))
+	application.RegisterEvent[update.State](string(update.Changed))
+	application.RegisterEvent[github.SyncEvent](string(github.SyncChanged))
 }
 
 // wailsBrowser opens URLs through Wails so internal/copilot stays free of it.

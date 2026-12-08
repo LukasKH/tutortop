@@ -16,5 +16,6 @@ export {
 
 export type {
     Feedback,
+    SandboxEvent,
     WorkspaceSnapshot
 } from "./models.js";

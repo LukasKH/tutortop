@@ -3,9 +3,6 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import * as events$0 from "../events/models.js";
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore: Unused imports
 import * as settings$0 from "../settings/models.js";
 
 /**
@@ -45,11 +42,56 @@ export interface RemoteWorkspace {
 }
 
 /**
+ * SyncEvent is the payload of SyncChanged. Status is set for a single workspace
+ * update, Deleted names a removed workspace, and both empty signals an account
+ * or sync mode change.
+ */
+export interface SyncEvent {
+    "status"?: WorkspaceStatus | null;
+    "deleted"?: string;
+}
+
+/**
+ * SyncState is where a workspace's GitHub sync is.
+ */
+export enum SyncState {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    /**
+     * not linked to a GitHub repository
+     */
+    StateLocal = "local",
+
+    /**
+     * linked and up to date
+     */
+    StateSynced = "synced",
+
+    /**
+     * sync currently in progress
+     */
+    StateSyncing = "syncing",
+
+    /**
+     * diverged with conflicting edits; needs user choice
+     */
+    StateConflict = "conflict",
+
+    /**
+     * last sync failed (e.g. offline)
+     */
+    StateError = "error",
+};
+
+/**
  * WorkspaceStatus is one workspace's GitHub sync state for the UI.
  */
 export interface WorkspaceStatus {
     "workspaceId": string;
-    "state": events$0.SyncState;
+    "state": SyncState;
     "repoUrl"?: string;
     "lastSyncedAt"?: string;
     "error"?: string;

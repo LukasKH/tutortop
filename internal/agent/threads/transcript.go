@@ -20,7 +20,7 @@ import (
 func Post(w *workspace.Workspace, item workspace.ChatItem) {
 	item.ID, item.At = uuid.New().String(), time.Now()
 	save(w, item)
-	events.Emit(events.ChatMessage, chatEvent(w.ID, item))
+	events.Emit(ChatMessage, chatEvent(w.ID, item))
 }
 
 // save adds item to its chat. A failure loses it only from the saved chat:
@@ -32,9 +32,9 @@ func save(w *workspace.Workspace, item workspace.ChatItem) {
 }
 
 // chatEvent is the chat:message event that shows item.
-func chatEvent(wsID string, item workspace.ChatItem) events.Chat {
+func chatEvent(wsID string, item workspace.ChatItem) ChatEvent {
 	t, _ := workspace.ParseThread(item.Thread) // items carry their thread's own, valid name
-	return events.Chat{Workspace: wsID, Item: item, Kind: t.Kind, Objective: writerObjective(t)}
+	return ChatEvent{Workspace: wsID, Item: item, Kind: t.Kind, Objective: writerObjective(t)}
 }
 
 // writerObjective is the objective a writer's thread writes, or "" for a chat.
@@ -64,7 +64,7 @@ type transcript struct {
 	muted   bool                           // current turn was superseded by an answer/approval: drop trailing output until endTurn
 	current *workspace.ChatItem            // assistant message being streamed
 	tools   map[string]*workspace.ChatItem // running tool calls by id; nil if hidden
-	working events.Working                 // shown until the next message or tool call
+	working Working                        // shown until the next message or tool call
 }
 
 func newTranscript(w *workspace.Workspace, thread workspace.Thread) *transcript {
@@ -72,7 +72,7 @@ func newTranscript(w *workspace.Workspace, thread workspace.Thread) *transcript 
 		ws:      w,
 		thread:  thread.String(),
 		tools:   map[string]*workspace.ChatItem{},
-		working: events.Working{Workspace: w.ID, Thread: thread.String(), Kind: thread.Kind, Objective: writerObjective(thread)},
+		working: Working{Workspace: w.ID, Thread: thread.String(), Kind: thread.Kind, Objective: writerObjective(thread)},
 	}
 }
 
@@ -106,7 +106,7 @@ func (t *transcript) streamText(s string) {
 		t.current = &workspace.ChatItem{ID: uuid.New().String(), Thread: t.thread, Role: workspace.RoleAssistant, At: time.Now()}
 	}
 	t.current.Text += s
-	events.Emit(events.ChatMessage, chatEvent(t.ws.ID, *t.current))
+	events.Emit(ChatMessage, chatEvent(t.ws.ID, *t.current))
 }
 
 // showTool shows a tool call's progress in the chat, and saves it once done.
@@ -135,7 +135,7 @@ func (t *transcript) showTool(tool agent.Tool) {
 		return
 	}
 	item.Status = chatStatus[tool.Status]
-	events.Emit(events.ChatMessage, chatEvent(t.ws.ID, *item))
+	events.Emit(ChatMessage, chatEvent(t.ws.ID, *item))
 	// A failed call is the tutor's to recover from, not the learner's:
 	// the UI drops it, and it isn't saved.
 	if tool.Status == agent.ToolDone {
@@ -168,7 +168,7 @@ func (t *transcript) showWorking(thinking, preparing string) {
 		return
 	}
 	t.working.Thinking, t.working.Preparing = thinking, preparing
-	events.Emit(events.ThreadWorking, t.working)
+	events.Emit(ThreadWorking, t.working)
 }
 
 func (t *transcript) endText() {
@@ -201,7 +201,7 @@ func (t *transcript) supersedeTurn() {
 		if item != nil {
 			item.Status = workspace.ChatDone
 			save(t.ws, *item)
-			events.Emit(events.ChatMessage, chatEvent(t.ws.ID, *item))
+			events.Emit(ChatMessage, chatEvent(t.ws.ID, *item))
 		}
 	}
 	clear(t.tools)

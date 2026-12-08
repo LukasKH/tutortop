@@ -181,6 +181,17 @@ func (r *Servers) stopAll() {
 	}
 }
 
+// LSPMessage carries one message from a language server to the editor, or
+// tells it the server stopped.
+const LSPMessage events.Name[LSPEvent] = "lsp:message"
+
+// LSPEvent is the payload of LSPMessage.
+type LSPEvent struct {
+	ID      string `json:"id"`
+	Message string `json:"message"`
+	Closed  bool   `json:"closed,omitempty"`
+}
+
 // relay forwards every message from the server to the editor until it stops.
 func (r *Servers) relay(ls *languageServer) {
 	br := bufio.NewReader(ls.srv.Stdout)
@@ -189,13 +200,13 @@ func (r *Servers) relay(ls *languageServer) {
 		if err != nil {
 			break
 		}
-		events.Emit(events.LSPMessage, events.LSP{ID: ls.id, Message: string(msg)})
+		events.Emit(LSPMessage, LSPEvent{ID: ls.id, Message: string(msg)})
 	}
 	r.mu.Lock()
 	delete(r.servers, ls.id)
 	r.mu.Unlock()
 	ls.srv.Close()
-	events.Emit(events.LSPMessage, events.LSP{ID: ls.id, Closed: true})
+	events.Emit(LSPMessage, LSPEvent{ID: ls.id, Closed: true})
 }
 
 type languageServer struct {

@@ -9,7 +9,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/LukasKH/tutortop/internal/events"
 )
+
+// Changed tells the frontend that the updater's state moved on.
+const Changed events.Name[State] = "update:changed"
 
 const (
 	// Version is the running Tutortop version. release-please updates it on
@@ -87,7 +92,6 @@ type Support struct {
 // one when asked. Downloads outlive the Settings dialog that starts them.
 type Updater struct {
 	engine        Engine
-	onChange      func(State)
 	startupDelay  time.Duration
 	checkInterval time.Duration
 
@@ -104,13 +108,12 @@ type Updater struct {
 }
 
 // New builds an updater on engine. When engine is nil (as in tests or when
-// updater initialization failed), checks are no-ops. onChange is called in
-// strict state-transition order whenever State changes.
-func New(engine Engine, support Support, onChange func(State)) *Updater {
+// updater initialization failed), checks are no-ops. State changes are emitted
+// on Changed in strict transition order.
+func New(engine Engine, support Support) *Updater {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
 	return &Updater{
 		engine:        engine,
-		onChange:      onChange,
 		startupDelay:  defaultStartupDelay,
 		checkInterval: defaultCheckInterval,
 		state: State{
@@ -345,8 +348,8 @@ func (u *Updater) runInstall() {
 func (u *Updater) mutate(change func(*State) bool) State {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if change(&u.state) && u.onChange != nil {
-		u.onChange(u.state)
+	if change(&u.state) {
+		events.Emit(Changed, u.state)
 	}
 	return u.state
 }

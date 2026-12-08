@@ -87,9 +87,17 @@ func (s *Service) Setup(ctx context.Context) (Setup, error) {
 	return setup, nil
 }
 
+// Installed tells that installing Copilot's language server has ended.
+const Installed events.Name[InstallEvent] = "copilot:installed"
+
+// InstallEvent is the payload of Installed.
+type InstallEvent struct {
+	Error string `json:"error,omitempty"` // why it failed; "" if it worked
+}
+
 // Install downloads the latest Copilot language server for this computer,
 // about 120 MB, replacing any installed one. When it ends, it emits
-// events.CopilotInstalled too, for a Settings screen opened in the meantime.
+// Installed too, for a Settings screen opened in the meantime.
 func (s *Service) Install(ctx context.Context) (Setup, error) {
 	if err := s.replace(ctx); err != nil {
 		return Setup{}, err
@@ -377,11 +385,11 @@ func (s *Service) replace(ctx context.Context) (err error) {
 		s.mu.Lock()
 		s.installing = false
 		s.mu.Unlock()
-		var done events.Install
+		var done InstallEvent
 		if err != nil {
 			done.Error = err.Error()
 		}
-		events.Emit(events.CopilotInstalled, done)
+		events.Emit(Installed, done)
 	}()
 	if srv != nil {
 		srv.close()

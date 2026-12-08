@@ -32,7 +32,7 @@ export function AppRoot() {
   useEvent(AppEvents.SyncChanged, (ev) => {
     applySyncEvent(ev);
     // Sign-in and sign-out update syncMode in settings.yaml on the backend.
-    if (!ev.workspace && inFlight.current.size === 0) {
+    if (!ev.status && !ev.deleted && inFlight.current.size === 0) {
       const seq = saves.current;
       SettingsService.Load()
         .then((prefs) => {

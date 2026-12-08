@@ -11,6 +11,7 @@ import (
 	"github.com/LukasKH/tutortop/internal/agent/threads"
 	"github.com/LukasKH/tutortop/internal/editor"
 	"github.com/LukasKH/tutortop/internal/events"
+	"github.com/LukasKH/tutortop/internal/mcp"
 	"github.com/LukasKH/tutortop/internal/sandbox"
 	"github.com/LukasKH/tutortop/internal/settings"
 	"github.com/LukasKH/tutortop/internal/workspace"
@@ -112,9 +113,9 @@ type WorkspaceSnapshot struct {
 	Tasks      []workspace.TaskStatus   `json:"tasks"`
 	Lessons    []workspace.LessonStatus `json:"lessons"`
 	Questions  *workspace.Questions     `json:"questions"`
-	Busy       map[string]events.Busy   `json:"busy"` // the threads whose tutor or writer is working, by name
+	Busy       map[string]threads.Busy  `json:"busy"` // the threads whose tutor or writer is working, by name
 	// Checks are writers' latest sandbox checks of new tasks, by objective.
-	Checks map[string]events.SandboxCheck `json:"checks"`
+	Checks map[string]mcp.SandboxCheck `json:"checks"`
 	// Seq is when Busy, Checks and Questions were read, in the sequence that
 	// numbers busy, check and question events: one with a higher Seq happened
 	// after.

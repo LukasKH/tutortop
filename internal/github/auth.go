@@ -214,7 +214,7 @@ func (a *authSession) validate(ctx context.Context) {
 		_ = a.tokens.saveIfGen(gen, rec) // best effort; skip if SignOut raced us
 	}
 	if wasExpired {
-		events.Emit(events.SyncChanged, events.Sync{})
+		events.Emit(SyncChanged, SyncEvent{})
 	}
 }
 
@@ -224,7 +224,7 @@ func (a *authSession) markExpired() {
 	a.expired = true
 	a.mu.Unlock()
 	if changed {
-		events.Emit(events.SyncChanged, events.Sync{})
+		events.Emit(SyncChanged, SyncEvent{})
 	}
 }
 

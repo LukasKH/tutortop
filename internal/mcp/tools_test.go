@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/LukasKH/tutortop/internal/events"
 	"github.com/LukasKH/tutortop/internal/mcp"
 	"github.com/LukasKH/tutortop/internal/mcp/mcptest"
 	"github.com/LukasKH/tutortop/internal/sandbox"
@@ -244,7 +243,7 @@ func (tt *tools) caller(t *testing.T, w *workspace.Workspace, thread workspace.T
 // quietUI saves questions and shows nothing.
 type quietUI struct{}
 
-func (quietUI) StartCheck(string, events.SandboxCheck) mcp.FinishCheck { return func(bool) {} }
+func (quietUI) StartCheck(string, mcp.SandboxCheck) mcp.FinishCheck { return func(bool) {} }
 
 func (quietUI) SetQuestions(w *workspace.Workspace, q *workspace.Questions) error {
 	return w.SetQuestions(q)

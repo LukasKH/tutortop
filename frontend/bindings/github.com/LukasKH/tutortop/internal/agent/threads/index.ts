@@ -5,3 +5,11 @@ import * as ChatService from "./chatservice.js";
 export {
     ChatService
 };
+
+export type {
+    Busy,
+    ChatEvent,
+    CheckEvent,
+    QuestionsEvent,
+    Working
+} from "./models.js";

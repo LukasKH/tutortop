@@ -12,6 +12,15 @@ import (
 // A writer's tool that publishes its objective's task, once it passes the
 // quality gate.
 
+// TaskPublished announces a newly published task.
+const TaskPublished events.Name[TaskEvent] = "task:published"
+
+// TaskEvent is the payload of TaskPublished.
+type TaskEvent struct {
+	Workspace string             `json:"workspace"`
+	Task      workspace.TaskInfo `json:"task"`
+}
+
 var createTaskTool = &mcpsdk.Tool{
 	Name: "create_task",
 	Description: "Submit the objective's exercise. The app publishes it only once it passes the quality gate in a sandbox; " +
@@ -51,14 +60,14 @@ func (t *threadTools) createTask(ctx context.Context, req *mcpsdk.CallToolReques
 	}
 	out.Published, out.TaskID = true, info.ID
 	out.Report += "Task " + info.ID + " is now available to the learner."
-	events.Emit(events.TaskPublished, events.Task{Workspace: t.w.ID, Task: info})
+	events.Emit(TaskPublished, TaskEvent{Workspace: t.w.ID, Task: info})
 	return nil, out, nil
 }
 
 // qualityGate runs a task's quality gate, showing it on the objective's page
 // while it runs and after.
 func (t *threadTools) qualityGate(ctx context.Context, spec workspace.TaskSpec, tc sandbox.Toolchain) (sandbox.GateReport, error) {
-	finish := t.ui.StartCheck(t.w.ID, events.SandboxCheck{Kind: events.CheckTask, Thread: t.thread.String(), Objective: t.thread.ID, Title: spec.Title})
+	finish := t.ui.StartCheck(t.w.ID, SandboxCheck{Kind: CheckTask, Thread: t.thread.String(), Objective: t.thread.ID, Title: spec.Title})
 	rep, err := t.runner.Gate(ctx, sandbox.GateInput{
 		Toolchain:   tc,
 		Starter:     spec.Starter,

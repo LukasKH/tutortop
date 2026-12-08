@@ -65,7 +65,7 @@ func (s *Syncer) NotifyIdle(wsID string) {
 // NotifySettingsChanged informs the frontend when SyncMode changes in Settings
 // and kicks off SyncAll when switching into automatic mode.
 func (s *Syncer) NotifySettingsChanged() {
-	events.Emit(events.SyncChanged, events.Sync{})
+	events.Emit(SyncChanged, SyncEvent{})
 	if s.settings.Load().SyncMode != settings.SyncAll {
 		return
 	}
@@ -200,7 +200,7 @@ func (s *Syncer) onWorkspaceDeleted(wsID string) {
 	if repo := cmp.Or(s.api.repoFullName(origin), repoHTMLFullName(prev.RepoURL)); repo != "" {
 		_ = s.deleted.add(repo) // best effort; prevents immediate SyncAll resurrection
 	}
-	events.Emit(events.SyncChanged, events.Sync{Workspace: wsID, Deleted: true})
+	events.Emit(SyncChanged, SyncEvent{Deleted: wsID})
 }
 
 // pendingSync is a scheduled background sync waiting on its timer.

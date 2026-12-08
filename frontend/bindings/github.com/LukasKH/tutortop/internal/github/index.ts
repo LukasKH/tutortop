@@ -6,9 +6,14 @@ export {
     Service
 };
 
+export {
+    SyncState
+} from "./models.js";
+
 export type {
     Account,
     DeviceCode,
     RemoteWorkspace,
+    SyncEvent,
     WorkspaceStatus
 } from "./models.js";

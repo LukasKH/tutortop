@@ -82,6 +82,11 @@ linters:
           deny:
             - pkg: github.com/LukasKH/tutortop/internal/app
               desc: internal/app wires the app together; nothing below it imports it
+        events-is-a-leaf:
+          files: ["**/internal/events/**"]
+          deny:
+            - pkg: github.com/LukasKH/tutortop/internal
+              desc: internal/events is the event bus only; each package owns its own event names and payloads
         mcp-below-the-agents:
           files: ["**/internal/mcp/**", "!$test"]
           deny:

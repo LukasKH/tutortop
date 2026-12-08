@@ -55,6 +55,9 @@ func (t *threadTools) setIcon(_ context.Context, _ *mcpsdk.CallToolRequest, in s
 	return textResult("The workspace shows the " + in.Icon + " icon now."), nil, nil
 }
 
+// CurriculumProposed announces that the plan tutor proposed a curriculum.
+const CurriculumProposed events.Name[events.Workspace] = "curriculum:proposed"
+
 var proposeCurriculumTool = &mcpsdk.Tool{
 	Name:        "propose_curriculum",
 	Description: "Show a curriculum (new or revised) to the learner for approval; never write curriculum.yaml yourself. The app checks that every reference opens. Keep the ids of unchanged objectives so progress carries over. End your turn after calling this.",
@@ -80,6 +83,6 @@ func (t *threadTools) proposeCurriculum(ctx context.Context, _ *mcpsdk.CallToolR
 	if err := t.w.Propose(cur); err != nil {
 		return nil, nil, fixAndRetry(proposeCurriculumTool, err)
 	}
-	events.Emit(events.CurriculumProposed, events.Workspace{Workspace: t.w.ID})
+	events.Emit(CurriculumProposed, events.Workspace{Workspace: t.w.ID})
 	return textResult("The proposal is shown to the learner. End your turn now. If they approve, the app has writers prepare the first lessons and tasks; if they want changes, you'll get a message."), nil, nil
 }

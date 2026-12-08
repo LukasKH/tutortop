@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { GitHubService, SyncMode, SyncState, type Account, type RemoteWorkspace, type Sync, type WorkspaceStatus } from "@/lib/api";
+import { GitHubService, SyncMode, SyncState, type Account, type RemoteWorkspace, type SyncEvent, type WorkspaceStatus } from "@/lib/api";
 
 // Session-wide GitHub sync state, shared by Home, the workspace sidebar, and
 // Settings so workspace status events update all views with zero extra RPCs.
@@ -75,28 +75,22 @@ export function setSyncAccount(account: Account) {
 }
 
 /** Applies a backend sync:changed event without triggering a refetch storm. */
-export function applySyncEvent(ev: Sync) {
-  if (!ev.workspace) {
-    loadSync().catch(() => {});
-    return;
-  }
-  const wsId = ev.workspace;
-  workspaceEventSeq.set(wsId, ++eventClock);
+export function applySyncEvent(ev: SyncEvent) {
   if (ev.deleted) {
+    workspaceEventSeq.set(ev.deleted, ++eventClock);
     const nextStatuses = { ...store.statuses };
-    delete nextStatuses[wsId];
+    delete nextStatuses[ev.deleted];
     update({ ...store, statuses: nextStatuses });
     refreshRemotes().catch(() => {});
     return;
   }
-  const nextStatus: WorkspaceStatus = {
-    workspaceId: wsId,
-    state: ev.state || SyncState.StateLocal,
-    repoUrl: ev.repoUrl,
-    lastSyncedAt: ev.lastSyncedAt,
-    error: ev.error,
-    conflicts: ev.conflicts ?? [],
-  };
+  if (!ev.status) {
+    loadSync().catch(() => {});
+    return;
+  }
+  const wsId = ev.status.workspaceId;
+  workspaceEventSeq.set(wsId, ++eventClock);
+  const nextStatus: WorkspaceStatus = { ...ev.status, conflicts: ev.status.conflicts ?? [] };
   const nextRemotes = nextStatus.state === SyncState.StateSynced ? store.remotes.filter((r) => r.workspaceId !== wsId) : store.remotes;
   update({
     ...store,

@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/LukasKH/tutortop/internal/events"
 )
 
 type fakeEngine struct {
@@ -59,11 +61,14 @@ func (p fakeProbe) isRegularFile(string) bool { return p.regular }
 func TestCheckAndInstallLifecycle(t *testing.T) {
 	var emitted []State
 	var mu sync.Mutex
-	record := func(s State) {
-		mu.Lock()
-		emitted = append(emitted, s)
-		mu.Unlock()
-	}
+	events.SetEmitter(func(name string, data any) {
+		if name == string(Changed) {
+			mu.Lock()
+			emitted = append(emitted, data.(State))
+			mu.Unlock()
+		}
+	})
+	t.Cleanup(func() { events.SetEmitter(nil) })
 
 	downloadReady := make(chan struct{})
 	downloadDone := make(chan struct{})
@@ -80,7 +85,7 @@ func TestCheckAndInstallLifecycle(t *testing.T) {
 		},
 	}
 
-	u := New(eng, Support{CanSelfUpdate: true}, record)
+	u := New(eng, Support{CanSelfUpdate: true})
 	t.Cleanup(u.Stop)
 
 	if got := u.Status(); got.ReleaseURL != ReleasesURL+"/latest" {
@@ -146,7 +151,7 @@ func TestErrorsPreserveRetryPhase(t *testing.T) {
 			return errors.New("signature mismatch")
 		},
 	}
-	u := New(eng, Support{CanSelfUpdate: true}, nil)
+	u := New(eng, Support{CanSelfUpdate: true})
 	t.Cleanup(u.Stop)
 
 	u.Check(context.Background())
@@ -177,7 +182,7 @@ func TestManualOnlyRefusesInstall(t *testing.T) {
 			return &Release{Version: "0.4.0"}, nil
 		},
 	}
-	u := New(eng, ManualOnly("system package"), nil)
+	u := New(eng, ManualOnly("system package"))
 	t.Cleanup(u.Stop)
 
 	st := u.Check(context.Background())
@@ -198,7 +203,7 @@ func TestBackgroundCheckSilentErrorAndNewerRelease(t *testing.T) {
 			return nil, errors.New("offline")
 		},
 	}
-	u := New(eng, Support{CanSelfUpdate: true}, nil)
+	u := New(eng, Support{CanSelfUpdate: true})
 	u.startupDelay = time.Millisecond
 	u.checkInterval = 0
 	t.Cleanup(u.Stop)
@@ -223,7 +228,7 @@ func TestBackgroundCheckSilentErrorAndNewerRelease(t *testing.T) {
 			return &Release{Version: v}, nil
 		},
 	}
-	u2 := New(eng2, Support{CanSelfUpdate: true}, nil)
+	u2 := New(eng2, Support{CanSelfUpdate: true})
 	u2.startupDelay = time.Millisecond
 	u2.checkInterval = 5 * time.Millisecond
 	t.Cleanup(u2.Stop)
