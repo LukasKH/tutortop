@@ -20,7 +20,7 @@ type TaskStatus struct {
 }
 
 func (w *Workspace) TaskStatuses() ([]TaskStatus, error) {
-	tasks, err := w.Tasks()
+	tasks, err := w.taskInfos()
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func (p Progress) Complete() bool { return p.Total > 0 && p.Passed == p.Total }
 // can change it.
 func (w *Workspace) Progress() Progress {
 	cur, _ := w.Curriculum()
-	tasks, _ := w.Tasks()
+	tasks, _ := w.taskInfos()
 	return progress(cur, tasks, w.history().passed)
 }
 
@@ -76,7 +76,7 @@ func (w *Workspace) NeedsWriting(ahead int) []Objective {
 	if err != nil || cur == nil {
 		return nil
 	}
-	tasks, _ := w.Tasks()
+	tasks, _ := w.taskInfos()
 	lessons, _ := w.Lessons()
 	p := progress(cur, tasks, w.history().passed)
 	hasLesson := map[string]bool{}
@@ -119,7 +119,7 @@ func (w *Workspace) ClearUnsolved(keepLessonID string) ([]Objective, error) {
 	if err != nil || cur == nil {
 		return nil, err
 	}
-	tasks, err := w.Tasks()
+	tasks, err := w.taskInfos()
 	if err != nil {
 		return nil, err
 	}

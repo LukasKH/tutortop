@@ -183,7 +183,7 @@ func TestClearUnsolved(t *testing.T) {
 		t.Fatalf("cleared %v, want [b c]", got)
 	}
 	lessons, _ := w.Lessons()
-	tasks, _ := w.Tasks()
+	tasks, _ := w.TaskStatuses()
 	if len(lessons) != 1 || lessons[0].ID != la.ID {
 		t.Errorf("remaining lessons %+v, want only %s", lessons, la.ID)
 	}
@@ -211,7 +211,7 @@ func TestClearUnsolvedKeepsOpenLesson(t *testing.T) {
 	if len(lessons) != 1 || lessons[0].ID != la.ID {
 		t.Errorf("remaining lessons %+v, want only kept lesson %s", lessons, la.ID)
 	}
-	if tasks, _ := w.Tasks(); len(tasks) != 0 {
+	if tasks, _ := w.TaskStatuses(); len(tasks) != 0 {
 		t.Errorf("remaining tasks %+v, want none", tasks)
 	}
 }

@@ -166,6 +166,9 @@ func (s *Store) Open(id string) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
+	if v := w.Meta.Version; v > FormatVersion {
+		return nil, fmt.Errorf("workspace %s was saved by a newer version of Tutortop (format %d; this one reads up to %d). Update Tutortop to open it", id, v, FormatVersion)
+	}
 	if s.needsMigration(w) {
 		return nil, fmt.Errorf("workspace %s: %w", id, ErrNeedsMigration)
 	}
@@ -242,8 +245,17 @@ type Summary struct {
 	Problem string `json:"problem,omitempty"`
 }
 
+// FormatVersion is the version of the workspace's files this build reads and
+// writes. Raise it when a change to them would confuse an older build: with
+// GitHub sync, two computers can run different versions on the same files,
+// and Open refuses a workspace whose version is newer.
+const FormatVersion = 1
+
 type Meta struct {
-	Title string `json:"title"`
+	// Version is the format of the workspace's files (FormatVersion); 0, from
+	// before it was kept, means 1.
+	Version int    `json:"version"`
+	Title   string `json:"title"`
 	// Icon names the workspace's picture, one of Icons; "" until one is picked.
 	Icon string `json:"icon,omitempty"`
 	// NextLesson and NextTask are monotonic counters so deleted lessons or
@@ -365,15 +377,9 @@ func (w *Workspace) Commit(msg string) {
 	w.commit(msg)
 }
 
-// EnsureSyncFiles writes the gitignore and gitattributes rules needed for
-// clean cross-machine sync, and moves any legacy sessions out of tracked
-// workspace.json into gitignored .tutortop/local.json.
-func (w *Workspace) EnsureSyncFiles() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.ensureSyncFilesLocked()
-}
-
+// ensureSyncFilesLocked writes the gitignore and gitattributes rules needed
+// for clean cross-machine sync, and moves any legacy sessions out of tracked
+// workspace.json into gitignored .tutortop/local.json. Call with w.mu held.
 func (w *Workspace) ensureSyncFilesLocked() error {
 	if err := w.ensureLocalGitignore(); err != nil {
 		return err
@@ -512,6 +518,7 @@ func (w *Workspace) migrateLegacyLocal() error {
 		return err
 	}
 	w.Meta = meta
+	w.Meta.Version = FormatVersion
 	return writeJSON(w.path(".tutortop", "workspace.json"), w.Meta)
 }
 
@@ -519,6 +526,7 @@ func (w *Workspace) saveMeta() error {
 	if _, err := w.preserveLegacyLocal(); err != nil {
 		return err
 	}
+	w.Meta.Version = FormatVersion
 	return writeJSON(w.path(".tutortop", "workspace.json"), w.Meta)
 }
 
@@ -554,10 +562,10 @@ func (w *Workspace) commitSilent(ctx context.Context, msg string) error {
 	if err := w.ensurePrivateGitignore(); err != nil {
 		return err // don't risk staging last_run.json without its ignore rule
 	}
-	if _, err := runGit(ctx, w.Dir, "", "add", "-A"); err != nil {
+	if _, err := runGit(ctx, w.Dir, "add", "-A"); err != nil {
 		return err
 	}
-	_, err := runGit(ctx, w.Dir, "", "commit", "-q", "-m", msg)
+	_, err := runGit(ctx, w.Dir, "commit", "-q", "-m", msg)
 	return err
 }
 

@@ -61,7 +61,7 @@ func TestWriterKeepsToItsObjective(t *testing.T) {
 		}
 	}
 	lessons, _ := w.Lessons()
-	tasks, _ := w.Tasks()
+	tasks, _ := w.TaskStatuses()
 	if len(lessons) != 0 || len(tasks) != 0 {
 		t.Fatalf("lessons = %+v, tasks = %+v", lessons, tasks)
 	}

@@ -88,7 +88,7 @@ func (s *Service) Account() (Account, error) {
 	}
 	acct.User = user
 	if expired {
-		acct.Problem = ErrAuthExpired.Error()
+		acct.Problem = authExpired
 	}
 	return acct, nil
 }
@@ -234,7 +234,7 @@ func (s *Service) ResolveConflict(ctx context.Context, wsID string, choice works
 	repoURL := repo.HTMLURL
 	prev, hadPrev := s.sync.cachedStatus(wsID)
 	s.sync.setStatus(WorkspaceStatus{WorkspaceID: wsID, State: events.StateSyncing, RepoURL: repoURL})
-	res, err := w.ResolveConflict(ctx, rec.Token, choice, s.sync.idleCheck(wsID))
+	res, err := w.ResolveConflict(ctx, s.sync.gitCredentials(rec.Token), choice, s.sync.idleCheck(wsID))
 	if res.Pulled {
 		// Refresh the UI for the merge on disk even if the push then failed.
 		events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: wsID})

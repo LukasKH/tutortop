@@ -452,7 +452,7 @@ func TestWriterNudgesIncompleteTurnAndReportsMissing(t *testing.T) {
 	}
 	saveLesson := func(obj string) {
 		t.Helper()
-		_, err := w.SaveLesson(workspace.LessonSpec{
+		_, err := w.SaveLessonForGen(workspace.LessonSpec{
 			ObjectiveID:   obj,
 			Title:         "Lesson " + obj,
 			Summary:       "Summary.",
@@ -462,14 +462,14 @@ func TestWriterNudgesIncompleteTurnAndReportsMissing(t *testing.T) {
 				{Question: "A?", Options: []string{"a", "b"}, Answer: 0, Explanation: "A."},
 				{Question: "B?", Options: []string{"a", "b"}, Answer: 1, Explanation: "B."},
 			},
-		})
+		}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	saveTask := func(obj string) {
 		t.Helper()
-		_, err := w.SaveTask(workspace.TaskSpec{
+		_, err := w.SaveTaskForGen(workspace.TaskSpec{
 			ObjectiveID: obj,
 			Title:       "Task " + obj,
 			Statement:   workspace.Statement{Task: "Do it."},
@@ -477,7 +477,7 @@ func TestWriterNudgesIncompleteTurnAndReportsMissing(t *testing.T) {
 			Reference:   sandbox.Files{"main.go": "package main\n"},
 			Tests:       sandbox.Files{"main_test.go": "package main\n"},
 			HiddenTests: sandbox.Files{"hidden_test.go": "package main\n"},
-		}, "go", sandbox.TestNames{Visible: []string{"TestA"}, Hidden: []string{"TestB"}})
+		}, "go", sandbox.TestNames{Visible: []string{"TestA"}, Hidden: []string{"TestB"}}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

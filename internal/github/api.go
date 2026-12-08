@@ -125,7 +125,7 @@ func (c *apiClient) clientID() string {
 func (c *apiClient) oauthConfig() (*oauth2.Config, error) {
 	cid := c.clientID()
 	if cid == "" {
-		return nil, ErrNoClientID
+		return nil, errors.New("GitHub sync is not configured: set TUTORTOP_GITHUB_CLIENT_ID to your GitHub OAuth App client ID")
 	}
 	return &oauth2.Config{
 		ClientID: cid,
@@ -384,7 +384,7 @@ func doJSON[T any](c *apiClient, req *http.Request) (T, error) {
 		if c.onAuthExpired != nil {
 			c.onAuthExpired()
 		}
-		return zero, ErrAuthExpired
+		return zero, errors.New(authExpired)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr, decodeErr := decode.JSON[struct {

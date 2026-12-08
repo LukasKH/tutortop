@@ -176,7 +176,7 @@ func (s *Syncer) flushOnShutdown(ctx context.Context, rec tokenRecord) {
 				log.Printf("shutdown github flush %s: %v", id, err)
 				return
 			}
-			if err := w.PushOnly(ctx, rec.Token); err != nil {
+			if err := w.PushOnly(ctx, s.gitCredentials(rec.Token)); err != nil {
 				log.Printf("shutdown github flush %s: %v", id, err)
 			}
 		})

@@ -54,8 +54,8 @@ func (w *Workspace) ToolchainSpecs() []sandbox.ToolchainSpec {
 	return specs
 }
 
-// CheckLanguage reports whether a language can be used in this workspace.
-func (w *Workspace) CheckLanguage(language string) error {
+// checkLanguage reports whether a language can be used in this workspace.
+func (w *Workspace) checkLanguage(language string) error {
 	_, err := w.Toolchain(language)
 	return err
 }

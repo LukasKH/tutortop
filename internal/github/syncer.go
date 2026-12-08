@@ -58,8 +58,8 @@ func (s *Syncer) syncAll(ctx context.Context) error {
 	if mode == settings.SyncOff {
 		return nil
 	}
-	if !workspace.GitAvailable() {
-		return workspace.ErrMissingGit
+	if err := workspace.CheckGit(); err != nil {
+		return err
 	}
 	rec, err := s.auth.require(ctx)
 	if err != nil {
@@ -106,8 +106,8 @@ func (s *Syncer) syncAll(ctx context.Context) error {
 }
 
 func (s *Syncer) prepareWorkspace(ctx context.Context, wsID string) (*workspace.Workspace, tokenRecord, error) {
-	if !workspace.GitAvailable() {
-		return nil, tokenRecord{}, workspace.ErrMissingGit
+	if err := workspace.CheckGit(); err != nil {
+		return nil, tokenRecord{}, err
 	}
 	if s.isBusy(wsID) {
 		return nil, tokenRecord{}, ErrBusy
@@ -188,7 +188,7 @@ func (s *Syncer) syncLinked(ctx context.Context, w *workspace.Workspace, token, 
 	repoURL = cmp.Or(repoURL, prev.RepoURL)
 	s.setStatus(WorkspaceStatus{WorkspaceID: w.ID, State: events.StateSyncing, RepoURL: repoURL})
 
-	res, err := w.SyncRemote(ctx, token, s.idleCheck(w.ID))
+	res, err := w.SyncRemote(ctx, s.gitCredentials(token), s.idleCheck(w.ID))
 	if res.Pulled {
 		// Always refresh the UI when remote commits landed on disk, even if a
 		// follow-up push failed.
@@ -271,6 +271,11 @@ func (s *Syncer) failStatus(wsID, repoURL string, err error) WorkspaceStatus {
 		RepoURL:     repoURL,
 		Error:       err.Error(),
 	})
+}
+
+// gitCredentials sign git in to GitHub, and only there, with token.
+func (s *Syncer) gitCredentials(token string) workspace.Credentials {
+	return workspace.Credentials{Host: s.api.remoteBase, Token: token}
 }
 
 func (s *Syncer) isBusy(wsID string) bool {

@@ -41,8 +41,8 @@ func (s *Service) RemoteWorkspaces(ctx context.Context) ([]RemoteWorkspace, erro
 // DownloadWorkspace clones a synced GitHub repository into the local
 // workspaces folder and returns its workspace id.
 func (s *Service) DownloadWorkspace(ctx context.Context, repoFullName string) (string, error) {
-	if !workspace.GitAvailable() {
-		return "", workspace.ErrMissingGit
+	if err := workspace.CheckGit(); err != nil {
+		return "", err
 	}
 	owner, name, wsID, err := parseRepoFullName(repoFullName)
 	if err != nil {
@@ -98,7 +98,7 @@ func (s *Syncer) missingRemotes(ctx context.Context, token string) ([]RemoteWork
 }
 
 func (s *Syncer) cloneRemote(ctx context.Context, r RemoteWorkspace, token string) (string, error) {
-	w, err := s.store.Clone(ctx, r.cloneURL, r.WorkspaceID, token)
+	w, err := s.store.Clone(ctx, r.cloneURL, r.WorkspaceID, s.gitCredentials(token))
 	if err != nil {
 		return "", fmt.Errorf("downloading %s: %w", r.Title, err)
 	}

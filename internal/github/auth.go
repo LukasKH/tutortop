@@ -17,12 +17,11 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// Sentinel errors callers and tests branch on.
-var (
-	ErrNoClientID  = errors.New("GitHub sync is not configured: set TUTORTOP_GITHUB_CLIENT_ID to your GitHub OAuth App client ID")
-	ErrNotSignedIn = errors.New("not signed in to GitHub")
-	ErrAuthExpired = errors.New("GitHub sign-in expired; sign in again under Settings")
-)
+// ErrNotSignedIn means sync needs the learner to sign in to GitHub first.
+var ErrNotSignedIn = errors.New("not signed in to GitHub")
+
+// authExpired tells the learner their GitHub sign-in no longer works.
+const authExpired = "GitHub sign-in expired; sign in again under Settings"
 
 // DeviceCode is what the learner enters on GitHub's verification page.
 type DeviceCode struct {

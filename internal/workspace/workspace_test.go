@@ -73,7 +73,7 @@ func TestNamesStayInsideTheWorkspace(t *testing.T) {
 		{"SaveTask", func(bad string) error {
 			spec := taskSpec("a")
 			spec.Starter = sandbox.Files{filepath.Join("..", "..", bad, "escape.go"): ""}
-			_, err := w.SaveTask(spec, "go", sandbox.TestNames{})
+			_, err := w.SaveTaskForGen(spec, "go", sandbox.TestNames{}, 0)
 			return err
 		}},
 	}
@@ -297,10 +297,15 @@ func TestListSummaryNextFollowsPlanOrder(t *testing.T) {
 }
 
 // Machine-local agent session state lives in gitignored .tutortop/local.json,
-// .gitattributes configures union merge for attempts.jsonl, and EnsureSyncFiles
-// migrates legacy provider/sessions fields out of tracked workspace.json.
+// .gitattributes configures union merge for attempts.jsonl, and linking a
+// workspace for sync migrates legacy provider/sessions fields out of tracked
+// workspace.json.
 func TestSyncFilesKeepLocalStateOutOfGit(t *testing.T) {
+	if !workspace.GitAvailable() {
+		t.Skip("git not installed")
+	}
 	w := newWorkspace(t)
+	origin := filepath.Join(t.TempDir(), "origin.git")
 	if err := w.SetResumeID("claude", workspace.PlanThread, "sess-123"); err != nil {
 		t.Fatal(err)
 	}
@@ -334,8 +339,8 @@ func TestSyncFilesKeepLocalStateOutOfGit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(w.Dir, ".tutortop", "workspace.json"), []byte(legacyJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.EnsureSyncFiles(); err != nil {
-		t.Fatalf("EnsureSyncFiles: %v", err)
+	if err := w.SetOrigin(context.Background(), origin); err != nil {
+		t.Fatalf("SetOrigin: %v", err)
 	}
 	got, err := w.UseProvider("codex")
 	if err != nil {
@@ -371,7 +376,7 @@ func TestSyncFilesKeepLocalStateOutOfGit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(w.Dir, ".gitattributes"), []byte(customAttrs), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.EnsureSyncFiles(); err != nil {
+	if err := w.SetOrigin(context.Background(), origin); err != nil {
 		t.Fatal(err)
 	}
 	attrs, err = os.ReadFile(filepath.Join(w.Dir, ".gitattributes"))
@@ -379,7 +384,7 @@ func TestSyncFilesKeepLocalStateOutOfGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(attrs), "*.png binary") {
-		t.Errorf("EnsureSyncFiles clobbered custom .gitattributes: %q", attrs)
+		t.Errorf("SetOrigin clobbered custom .gitattributes: %q", attrs)
 	}
 }
 
@@ -422,12 +427,12 @@ func TestSyncRemoteCanMutateSkipsMerge(t *testing.T) {
 	if err := wA.SetOrigin(ctx, bare); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
+	if _, err := wA.SyncRemote(ctx, workspace.Credentials{}, nil); err != nil {
 		t.Fatal(err)
 	}
 
 	storeB := &workspace.Store{Root: t.TempDir()}
-	wB, err := storeB.Clone(ctx, bare, wA.ID, "")
+	wB, err := storeB.Clone(ctx, bare, wA.ID, workspace.Credentials{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,11 +441,11 @@ func TestSyncRemoteCanMutateSkipsMerge(t *testing.T) {
 	if _, err := wA.SaveNotes("remote update"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
+	if _, err := wA.SyncRemote(ctx, workspace.Credentials{}, nil); err != nil {
 		t.Fatal(err)
 	}
 
-	res, err := wB.SyncRemote(ctx, "", func() bool { return false })
+	res, err := wB.SyncRemote(ctx, workspace.Credentials{}, func() bool { return false })
 	if err != nil {
 		t.Fatalf("SyncRemote skipped err = %v", err)
 	}
@@ -470,10 +475,10 @@ func TestPushOnlyNeverFetches(t *testing.T) {
 	if err := wA.SetOrigin(ctx, bare); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
+	if _, err := wA.SyncRemote(ctx, workspace.Credentials{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	wB, err := (&workspace.Store{Root: t.TempDir()}).Clone(ctx, bare, wA.ID, "")
+	wB, err := (&workspace.Store{Root: t.TempDir()}).Clone(ctx, bare, wA.ID, workspace.Credentials{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +487,7 @@ func TestPushOnlyNeverFetches(t *testing.T) {
 	if _, err := wA.SaveNotes("from A"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
+	if _, err := wA.SyncRemote(ctx, workspace.Credentials{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := wB.SaveMission("from B"); err != nil {
@@ -498,7 +503,7 @@ func TestPushOnlyNeverFetches(t *testing.T) {
 	}
 	before := trackingRefs()
 
-	if err := wB.PushOnly(ctx, ""); err == nil {
+	if err := wB.PushOnly(ctx, workspace.Credentials{}); err == nil {
 		t.Error("PushOnly succeeded although origin moved on; want git to reject the push")
 	}
 	if after := trackingRefs(); after != before {

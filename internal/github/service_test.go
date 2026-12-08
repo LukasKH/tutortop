@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/LukasKH/tutortop/internal/events"
-	"github.com/LukasKH/tutortop/internal/sandbox"
 	"github.com/LukasKH/tutortop/internal/settings"
 	"github.com/LukasKH/tutortop/internal/workspace"
 )
@@ -416,7 +415,9 @@ func TestSignOutDuringFinishSignInStaysSignedOut(t *testing.T) {
 	}
 }
 
-func TestMultiDeviceSyncAndUnionMerge(t *testing.T) {
+// A workspace linked on one computer downloads on another, and both sync.
+// How git merges their work is workspace's (sync_test.go there).
+func TestLinkDownloadAndSyncAcrossDevices(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svcA, storeA, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
 	svcB, storeB, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
@@ -453,38 +454,23 @@ func TestMultiDeviceSyncAndUnionMerge(t *testing.T) {
 		t.Fatalf("open downloaded workspace: %v", err)
 	}
 
-	if err := wA.RecordAttempt(workspace.Attempt{TaskID: "0001-a", Kind: workspace.AttemptSubmit, Status: sandbox.StatusPassed}); err != nil {
+	if _, err := wA.SaveNotes("from A"); err != nil {
 		t.Fatal(err)
-	}
-	wA.Commit("PC A attempt")
-
-	if err := wB.RecordAttempt(workspace.Attempt{TaskID: "0002-b", Kind: workspace.AttemptSubmit, Status: sandbox.StatusPassed}); err != nil {
-		t.Fatal(err)
-	}
-	wB.Commit("PC B attempt")
-
-	if _, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil {
-		t.Fatalf("PC A sync: %v", err)
-	}
-	if stB, err := svcB.SyncWorkspace(ctx, wB.ID); err != nil || stB.State != events.StateSynced {
-		t.Fatalf("PC B union merge sync = %+v, %v; want clean synced", stB, err)
 	}
 	if stA, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil || stA.State != events.StateSynced {
-		t.Fatalf("PC A pull = %+v, %v; want synced", stA, err)
+		t.Fatalf("PC A sync = %+v, %v; want synced", stA, err)
 	}
-
-	for name, w := range map[string]*workspace.Workspace{"PC A": wA, "PC B": wB} {
-		attempts, err := w.Attempts()
-		if err != nil {
-			t.Fatalf("%s Attempts: %v", name, err)
-		}
-		if len(attempts) != 2 {
-			t.Errorf("%s has %d attempts (%+v), want both merged attempts", name, len(attempts), attempts)
-		}
+	if stB, err := svcB.SyncWorkspace(ctx, wB.ID); err != nil || stB.State != events.StateSynced || stB.LastSyncedAt.IsZero() {
+		t.Fatalf("PC B sync = %+v, %v; want synced", stB, err)
+	}
+	if got := strings.TrimSpace(wB.ReadDoc("NOTES.md")); got != "from A" {
+		t.Errorf("PC B NOTES.md = %q, want A's", got)
 	}
 }
 
-func TestConflictDetectionAndResolution(t *testing.T) {
+// A conflict shows as the workspace's state with the conflicting files, and
+// waits for a busy workspace like any sync. The merge itself is workspace's.
+func TestConflictStatusAndResolution(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svcA, storeA, _, _, _ := newSignedInDevice(t, fg, settings.SyncSelected)
 	svcB, storeB, _, _, busyB := newSignedInDevice(t, fg, settings.SyncSelected)
@@ -509,21 +495,11 @@ func TestConflictDetectionAndResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Both machines make conflicting edits to NOTES.md AND independent non-conflicting
-	// work (PC A writes MISSION.md and records attempt 0001-a; PC B records attempt 0002-b).
-	if _, err := wA.SaveMission("mission from A"); err != nil {
-		t.Fatal(err)
-	}
-	if err := wA.RecordAttempt(workspace.Attempt{TaskID: "0001-a", Kind: workspace.AttemptSubmit, Status: sandbox.StatusPassed}); err != nil {
-		t.Fatal(err)
-	}
+	// Both machines edit NOTES.md.
 	if _, err := wA.SaveNotes("notes from A"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := wB.RecordAttempt(workspace.Attempt{TaskID: "0002-b", Kind: workspace.AttemptSubmit, Status: sandbox.StatusPassed}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := wB.SaveNotes("notes from B"); err != nil {
@@ -555,43 +531,14 @@ func TestConflictDetectionAndResolution(t *testing.T) {
 	})
 
 	st, err = svcB.ResolveConflict(ctx, wB.ID, workspace.ConflictKeepLocal)
-	if err != nil || st.State != events.StateSynced {
-		t.Fatalf("ResolveConflict(keep local) = %+v, %v", st, err)
-	}
-	// Non-conflicting MISSION.md and union-merged attempts from PC A must survive!
-	if got := strings.TrimSpace(wB.ReadDoc("MISSION.md")); got != "mission from A" {
-		t.Errorf("PC B MISSION.md = %q after KeepLocal, want non-conflicting file preserved", got)
-	}
-	if attempts, err := wB.Attempts(); err != nil || len(attempts) != 2 {
-		t.Errorf("PC B attempts = %+v, %v; want both machines' progress preserved", attempts, err)
+	if err != nil || st.State != events.StateSynced || len(st.Conflicts) != 0 {
+		t.Fatalf("ResolveConflict(keep local) = %+v, %v; want synced", st, err)
 	}
 	if _, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got := wA.ReadDoc("NOTES.md"); strings.TrimSpace(got) != "notes from B" {
 		t.Errorf("PC A NOTES.md = %q, want notes from B", got)
-	}
-
-	// Delete/modify conflict: PC A deletes NOTES.md while PC B edits it, then
-	// PC B resolves with ConflictUseRemote (must accept the deletion cleanly).
-	if err := os.Remove(filepath.Join(wA.Dir, "NOTES.md")); err != nil {
-		t.Fatal(err)
-	}
-	wA.Commit("Delete notes on A")
-	if _, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := wB.SaveNotes("edited on B after A deleted"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svcB.SyncWorkspace(ctx, wB.ID); !errors.Is(err, workspace.ErrConflict) {
-		t.Fatalf("delete/modify conflict err = %v, want ErrConflict", err)
-	}
-	if _, err := svcB.ResolveConflict(ctx, wB.ID, workspace.ConflictUseRemote); err != nil {
-		t.Fatalf("ResolveConflict(use remote) on delete/modify: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(wB.Dir, "NOTES.md")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("NOTES.md still exists on PC B after taking remote deletion: %v", err)
 	}
 }
 

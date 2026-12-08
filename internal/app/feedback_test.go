@@ -179,7 +179,7 @@ func TestFeedbackRegeneratesUnsolvedAfterNotesUpdate(t *testing.T) {
 	// Unsolved items are scrubbed immediately, while writers wait for the
 	// planner to finish updating NOTES.md before starting.
 	lessons, _ := w.Lessons()
-	tasks, _ := w.Tasks()
+	tasks, _ := w.TaskStatuses()
 	if len(lessons) != 1 || lessons[0].ID != l1 {
 		t.Fatalf("lessons before planner finished = %+v, want only passed %s", lessons, l1)
 	}
@@ -207,7 +207,7 @@ func TestFeedbackRegeneratesUnsolvedAfterNotesUpdate(t *testing.T) {
 	if lessons, _ := w.Lessons(); len(lessons) != 2 || lessons[1].ID != l2 {
 		t.Fatalf("lessons after lesson feedback = %+v, want passed %s and kept %s", lessons, l1, l2)
 	}
-	if tasks, _ := w.Tasks(); len(tasks) != 1 || tasks[0].ID != t1 {
+	if tasks, _ := w.TaskStatuses(); len(tasks) != 1 || tasks[0].ID != t1 {
 		t.Fatalf("tasks after lesson feedback = %+v, want only passed %s", tasks, t1)
 	}
 	lessonPlanTurn.reply("Updated NOTES.md.")
@@ -297,7 +297,7 @@ func waitPlanIdle(t *testing.T, a *testApp, wsID string) {
 // saveSampleObjective saves a lesson and task for one objective in w.
 func saveSampleObjective(t *testing.T, w *workspace.Workspace, objectiveID, title string) (taskID, lessonID string) {
 	t.Helper()
-	lesson, err := w.SaveLesson(workspace.LessonSpec{
+	lesson, err := w.SaveLessonForGen(workspace.LessonSpec{
 		ObjectiveID:   objectiveID,
 		Title:         title + " lesson",
 		Summary:       "Summary for " + title,
@@ -308,11 +308,11 @@ func saveSampleObjective(t *testing.T, w *workspace.Workspace, objectiveID, titl
 			{Question: "Q2?", Options: []string{"one", "two", "three"}, Answer: 1, Explanation: "Two."},
 			{Question: "Q3?", Options: []string{"one", "two", "three"}, Answer: 2, Explanation: "Three."},
 		},
-	})
+	}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := w.SaveTask(workspace.TaskSpec{
+	task, err := w.SaveTaskForGen(workspace.TaskSpec{
 		ObjectiveID: objectiveID,
 		Title:       title + " task",
 		Statement: workspace.Statement{
@@ -326,7 +326,7 @@ func saveSampleObjective(t *testing.T, w *workspace.Workspace, objectiveID, titl
 		Reference:   sandbox.Files{"f.go": "package task\n\nfunc F() int { return 1 }\n"},
 		Tests:       sandbox.Files{"f_test.go": "package task\n"},
 		HiddenTests: sandbox.Files{"f_hidden_test.go": "package task\n"},
-	}, "go", sandbox.TestNames{Visible: []string{"TestF"}, Hidden: []string{"TestFHidden"}})
+	}, "go", sandbox.TestNames{Visible: []string{"TestF"}, Hidden: []string{"TestFHidden"}}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func addObjective(t *testing.T, w *workspace.Workspace) (taskID, lessonID string
 	if _, err := w.ApproveProposal(); err != nil {
 		t.Fatal(err)
 	}
-	lesson, err := w.SaveLesson(workspace.LessonSpec{
+	lesson, err := w.SaveLessonForGen(workspace.LessonSpec{
 		ObjectiveID:   "go.sum",
 		Title:         "Adding numbers",
 		Summary:       "You'll add two numbers in Go.",
@@ -379,11 +379,11 @@ func addObjective(t *testing.T, w *workspace.Workspace) (taskID, lessonID string
 			{Question: "What is 2 + 2?", Options: []string{"three", "four", "five"}, Answer: 1, Explanation: "Two plus two is four."},
 			{Question: "What is 2 + 3?", Options: []string{"three", "four", "five"}, Answer: 2, Explanation: "Two plus three is five."},
 		},
-	})
+	}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := w.SaveTask(workspace.TaskSpec{
+	task, err := w.SaveTaskForGen(workspace.TaskSpec{
 		ObjectiveID: "go.sum",
 		Title:       "Sum",
 		Statement: workspace.Statement{
@@ -397,7 +397,7 @@ func addObjective(t *testing.T, w *workspace.Workspace) (taskID, lessonID string
 		Reference:   sandbox.Files{"sum.go": "package task\n\nfunc Sum(a, b int) int { return a + b }\n"},
 		Tests:       sandbox.Files{"sum_test.go": sumTest("TestSum")},
 		HiddenTests: sandbox.Files{"sum_hidden_test.go": sumTest("TestSumHidden")},
-	}, "go", sandbox.TestNames{Visible: []string{"TestSum"}, Hidden: []string{"TestSumHidden"}})
+	}, "go", sandbox.TestNames{Visible: []string{"TestSum"}, Hidden: []string{"TestSumHidden"}}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
