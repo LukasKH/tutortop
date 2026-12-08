@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { SettingsService, type Check, type Environment, type Model, type Prefs, type ProviderStatus } from "@/lib/api";
+import { SettingsService, type Diagnosis, type Environment, type Model, type Prefs, type ProviderID, type ProviderStatus } from "@/lib/api";
 
 // What's installed and the agents' models, kept for the session and shared by
 // Home, Settings and the tutor's label. Names come from the backend, so a new
@@ -24,12 +24,12 @@ export async function checkEnvironment(): Promise<Environment> {
     if (seq !== envSeq) return store.env ?? env;
     // Models and checks from a CLI that has moved since may not be the new CLI's.
     const moved = (store.env?.providers ?? []).filter((p) => env.providers?.find((n) => n.id === p.id)?.path !== p.path).map((p) => p.id);
-    const nextChecking = moved.length === 0 ? store.checking : { ...store.checking };
+    const nextDiagnosing = moved.length === 0 ? store.diagnosing : { ...store.diagnosing };
     for (const a of moved) {
-      checking.delete(a);
-      nextChecking[a] = false;
+      diagnosing.delete(a);
+      nextDiagnosing[a] = false;
     }
-    update({ env, checkingEnv: false, models: withoutModels(store.models, moved), checking: nextChecking });
+    update({ env, checkingEnv: false, models: withoutModels(store.models, moved), diagnosing: nextDiagnosing });
     return env;
   } catch (e) {
     if (seq === envSeq) update({ checkingEnv: false });
@@ -58,7 +58,7 @@ export function useModels(agent: string): Model[] | null {
  * Loads the agent's models, once per session: Codex is asked live, which takes
  * a moment, so callers asking meanwhile share the one request.
  */
-export function loadModels(agent: string): Promise<Model[]> {
+export function loadModels(agent: ProviderID): Promise<Model[]> {
   const cached = store.models[agent];
   if (cached) return Promise.resolve(cached);
   const running = loading.get(agent);
@@ -78,17 +78,17 @@ export function loadModels(agent: string): Promise<Model[]> {
 
 const loading = new Map<string, Promise<Model[]>>();
 
-/** An agent's check, and the CLI it tried. */
-export type Checked = { path: string; result: Check };
+/** An agent's diagnosis, and the CLI it tried. */
+export type Diagnosed = { path: string; result: Diagnosis };
 
-/** The agent's last check (checkAgent) while the app runs, or null before one. */
-export function useCheck(agent: string): Checked | null {
-  return useSyncExternalStore(subscribe, () => store.checks[agent] ?? null);
+/** The agent's last diagnosis (diagnoseAgent) while the app runs, or null before one. */
+export function useDiagnosis(agent: ProviderID): Diagnosed | null {
+  return useSyncExternalStore(subscribe, () => store.diagnoses[agent] ?? null);
 }
 
-/** Whether the agent's check is running. */
-export function useChecking(agent: string): boolean {
-  return useSyncExternalStore(subscribe, () => store.checking[agent] ?? false);
+/** Whether the agent's diagnosis is running. */
+export function useDiagnosing(agent: ProviderID): boolean {
+  return useSyncExternalStore(subscribe, () => store.diagnosing[agent] ?? false);
 }
 
 /**
@@ -97,34 +97,34 @@ export function useChecking(agent: string): boolean {
  * problem drops them. Callers asking meanwhile share the one request, and a
  * check of a newer path supersedes it.
  */
-export function checkAgent(agent: string, path: string): Promise<Check> {
-  const running = checking.get(agent);
+export function diagnoseAgent(agent: ProviderID, path: string): Promise<Diagnosis> {
+  const running = diagnosing.get(agent);
   if (running?.path === path) return running.request;
-  update({ checking: { ...store.checking, [agent]: true } });
-  const request: Promise<Check> = SettingsService.Check(agent)
+  update({ diagnosing: { ...store.diagnosing, [agent]: true } });
+  const request: Promise<Diagnosis> = SettingsService.Diagnose(agent)
     .then((result) => {
-      if (checking.get(agent)?.request === request) {
+      if (diagnosing.get(agent)?.request === request) {
         if (!result.problem) loading.delete(agent); // an older loadModels in flight mustn't overwrite these
         update({
-          checks: { ...store.checks, [agent]: { path, result } },
+          diagnoses: { ...store.diagnoses, [agent]: { path, result } },
           models: result.problem ? withoutModels(store.models, [agent]) : { ...store.models, [agent]: result.models ?? [] },
         });
       }
       return result;
     })
     .finally(() => {
-      if (checking.get(agent)?.request !== request) return;
-      checking.delete(agent);
-      update({ checking: { ...store.checking, [agent]: false } });
+      if (diagnosing.get(agent)?.request !== request) return;
+      diagnosing.delete(agent);
+      update({ diagnosing: { ...store.diagnosing, [agent]: false } });
     });
-  checking.set(agent, { path, request });
+  diagnosing.set(agent, { path, request });
   return request;
 }
 
-const checking = new Map<string, { path: string; request: Promise<Check> }>();
+const diagnosing = new Map<string, { path: string; request: Promise<Diagnosis> }>();
 
 /** Whether the agent is offered in the tutor picker: on in the settings, or the tutor's agent. */
-export function agentOn(s: Prefs, agent: string): boolean {
+export function agentOn(s: Prefs, agent: ProviderID): boolean {
   return agent === s.agent || !s.agents?.[agent]?.off;
 }
 
@@ -174,9 +174,9 @@ let store: {
   env: Environment | null;
   checkingEnv: boolean;
   models: Record<string, Model[]>;
-  checks: Record<string, Checked>;
-  checking: Record<string, boolean>;
-} = { env: null, checkingEnv: false, models: {}, checks: {}, checking: {} };
+  diagnoses: Record<string, Diagnosed>;
+  diagnosing: Record<string, boolean>;
+} = { env: null, checkingEnv: false, models: {}, diagnoses: {}, diagnosing: {} };
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void) {

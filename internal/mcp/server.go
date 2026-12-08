@@ -25,19 +25,19 @@ import (
 )
 
 // Checks shows the learner how a sandbox check is going. StartCheck reports
-// the check as running and returns a Check that reports it finished.
+// the check as running and returns a FinishCheck that reports it finished.
 type Checks interface {
-	StartCheck(wsID string, c events.SandboxCheck) Check
+	StartCheck(wsID string, c events.SandboxCheck) FinishCheck
 }
 
-// Check finishes a running sandbox check.
-type Check func(passed bool)
+// FinishCheck finishes a running sandbox check.
+type FinishCheck func(passed bool)
 
 // Pass reports that the check passed.
-func (finish Check) Pass() { finish(true) }
+func (finish FinishCheck) Pass() { finish(true) }
 
 // Fail reports that the check failed.
-func (finish Check) Fail() { finish(false) }
+func (finish FinishCheck) Fail() { finish(false) }
 
 // Name is the name agents know Tutortop's MCP server by.
 const Name = "tutortop"

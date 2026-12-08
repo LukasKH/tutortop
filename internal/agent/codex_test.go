@@ -297,13 +297,13 @@ func TestCodexPermissions(t *testing.T) {
 
 // What a check asks a short-lived app-server: the plan, its usage limits and
 // the models, or that Codex isn't signed in.
-func TestCodexCheck(t *testing.T) {
+func TestCodexDiagnose(t *testing.T) {
 	// ask starts a check on a fake app-server and answers account/read.
 	ask := func(t *testing.T, account string) (*codexInfo, *fakeCLI, <-chan error) {
 		t.Helper()
 		clis := fakeBinary(t, "codex")
 		info := &codexInfo{}
-		done := async(func() (err error) { *info, err = codexCheck(t.Context(), "codex"); return })
+		done := async(func() (err error) { *info, err = codexDiagnose(t.Context(), "codex"); return })
 		cli := clis.next(t)
 		codexHandshake(t, cli)
 		codexReply(t, cli, codexExpect(t, cli, "account/read"), account)

@@ -52,20 +52,23 @@ func TestNamesStayInsideTheWorkspace(t *testing.T) {
 	}{
 		{"Open", func(bad string) error { _, err := s.Open(bad); return err }},
 		{"Task", func(bad string) error { _, err := w.Task(bad); return err }},
-		{"Job", func(bad string) error { _, err := w.Job(bad, workspace.CheckSubmit); return err }},
+		{"Job", func(bad string) error { _, err := w.Job(bad, workspace.RunSubmit); return err }},
 		{"SaveWork", func(bad string) error { return w.SaveWork(bad, sandbox.Files{"sum.go": ""}) }},
 		{"ResetWork", func(bad string) error { return w.ResetWork(bad) }},
 		{"SaveLastRun", func(bad string) error { return w.SaveLastRun(bad, sandbox.Result{}) }},
 		{"Lesson", func(bad string) error { _, err := w.Lesson(bad); return err }},
-		{"Chat", func(bad string) error { _, err := w.Chat(bad); return err }},
+		{"Chat", func(bad string) error { _, err := w.Chat(workspace.TaskThread(bad)); return err }},
 		{"AppendChat", func(bad string) error {
 			return w.AppendChat(workspace.ChatItem{Thread: bad, Role: workspace.RoleUser})
 		}},
 		{"ParseThread", func(bad string) error { _, err := workspace.ParseThread(bad); return err }},
 		{"Toolchain", func(bad string) error { _, err := w.Toolchain(bad); return err }},
-		{"SaveChatImage", func(bad string) error { _, err := w.SaveChatImage(bad, []byte("GIF89a")); return err }},
-		{"ChatImage thread", func(bad string) error { _, err := w.ChatImage(bad, "a.png"); return err }},
-		{"ChatImage name", func(bad string) error { _, err := w.ChatImage(workspace.PlanThread.String(), bad); return err }},
+		{"SaveChatImage", func(bad string) error {
+			_, err := w.SaveChatImage(workspace.TaskThread(bad), []byte("GIF89a"))
+			return err
+		}},
+		{"ChatImage thread", func(bad string) error { _, err := w.ChatImage(workspace.TaskThread(bad), "a.png"); return err }},
+		{"ChatImage name", func(bad string) error { _, err := w.ChatImage(workspace.PlanThread, bad); return err }},
 		// A file name joined under the task's starter folder.
 		{"SaveTask", func(bad string) error {
 			spec := taskSpec("a")
@@ -109,7 +112,7 @@ func TestAppendChatAfterDelete(t *testing.T) {
 // from the old agent is dropped.
 func TestResumeIDsFollowTheProvider(t *testing.T) {
 	w := newWorkspace(t) // claude
-	if err := w.SetResumeID("claude", workspace.PlanThread.String(), "c1"); err != nil {
+	if err := w.SetResumeID("claude", workspace.PlanThread, "c1"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := w.UseProvider("claude"); got[workspace.PlanThread.String()] != "c1" {
@@ -118,10 +121,10 @@ func TestResumeIDsFollowTheProvider(t *testing.T) {
 	if got, _ := w.UseProvider("codex"); len(got) != 0 {
 		t.Fatalf("switching kept resume ids: %v", got)
 	}
-	if err := w.SetResumeID("claude", workspace.PlanThread.String(), "late"); err != nil {
+	if err := w.SetResumeID("claude", workspace.PlanThread, "late"); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.SetResumeID("codex", "0001-task", "x1"); err != nil {
+	if err := w.SetResumeID("codex", workspace.TaskThread("0001-task"), "x1"); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := w.UseProvider("codex")
@@ -298,7 +301,7 @@ func TestListSummaryNextFollowsPlanOrder(t *testing.T) {
 // migrates legacy provider/sessions fields out of tracked workspace.json.
 func TestSyncFilesKeepLocalStateOutOfGit(t *testing.T) {
 	w := newWorkspace(t)
-	if err := w.SetResumeID("claude", workspace.PlanThread.String(), "sess-123"); err != nil {
+	if err := w.SetResumeID("claude", workspace.PlanThread, "sess-123"); err != nil {
 		t.Fatal(err)
 	}
 	w.Commit("After resume id")

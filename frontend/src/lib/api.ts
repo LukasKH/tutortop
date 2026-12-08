@@ -10,11 +10,11 @@ import * as github from "@bindings/github.com/LukasKH/tutortop/internal/github";
 import * as update from "@bindings/github.com/LukasKH/tutortop/internal/update";
 import type { Feedback, WorkspaceSnapshot } from "@bindings/github.com/LukasKH/tutortop/internal/app";
 import type { AgentSetup, Environment, Prefs, ProviderStatus } from "@bindings/github.com/LukasKH/tutortop/internal/settings";
-import type { Completion, DeviceCode, Plan, Setup, Suggestion } from "@bindings/github.com/LukasKH/tutortop/internal/copilot";
+import type { Completion, DeviceCode, Setup, Subscription, Suggestion } from "@bindings/github.com/LukasKH/tutortop/internal/copilot";
 import type { Account, DeviceCode as GitHubDeviceCode, RemoteWorkspace, WorkspaceStatus } from "@bindings/github.com/LukasKH/tutortop/internal/github";
 import type { State } from "@bindings/github.com/LukasKH/tutortop/internal/update";
 import type { SandboxCheck, Sync, Working } from "@bindings/github.com/LukasKH/tutortop/internal/events";
-import type { Check, Limit, Model } from "@bindings/github.com/LukasKH/tutortop/internal/agent";
+import type { Diagnosis, Limit, Model } from "@bindings/github.com/LukasKH/tutortop/internal/agent";
 import type {
   Activity,
   ChatItem,
@@ -35,6 +35,7 @@ import type { Result, TestResult } from "@bindings/github.com/LukasKH/tutortop/i
 
 // The backend's enums, compared against instead of their string values.
 export { FeedbackChip } from "@bindings/github.com/LukasKH/tutortop/internal/app";
+export { ProviderID } from "@bindings/github.com/LukasKH/tutortop/internal/agent";
 export { ChatMark, ChatRole, ChatStatus, ConflictChoice, ObjectiveStatus, TaskShape, TaskSize } from "@bindings/github.com/LukasKH/tutortop/internal/workspace";
 export { CheckKind } from "@bindings/github.com/LukasKH/tutortop/internal/events";
 export { SyncState } from "@bindings/github.com/LukasKH/tutortop/internal/github";
@@ -47,10 +48,10 @@ export type {
   Activity,
   AgentSetup,
   ChatItem,
-  Check,
   Completion,
   Curriculum,
   DeviceCode,
+  Diagnosis,
   Environment,
   Feedback,
   GitHubDeviceCode,
@@ -59,7 +60,6 @@ export type {
   Limit,
   Model,
   Objective,
-  Plan,
   Progress,
   ProviderStatus,
   Question,
@@ -72,6 +72,7 @@ export type {
   Setup,
   Source,
   State,
+  Subscription,
   Suggestion,
   Summary,
   Sync,
@@ -115,7 +116,7 @@ export const SettingsService = {
   Load: patiently(settings.Service.Load),
   Models: patiently(settings.Service.Models),
   Environment: patiently(settings.Service.Environment),
-  Check: patiently(settings.Service.Check),
+  Diagnose: patiently(settings.Service.Diagnose),
 };
 
 export { Service as EditorService } from "@bindings/github.com/LukasKH/tutortop/internal/editor";

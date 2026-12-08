@@ -69,7 +69,7 @@ The backend is a set of [Wails services](https://v3.wails.io/features/bindings/s
 | `TaskService` | `app.TaskService` (`internal/app/tasks.go`) | `Task`, `SaveWork`, `ResetWork`, `RunTests`, `SendFeedback` | |
 | `LessonService` | `app.LessonService` (`internal/app/lessons.go`) | `Lesson`, `AnswerQuiz`, `SendFeedback` | |
 | `ChatService` | `threads.ChatService` (`internal/agent/threads/chat.go`) | `Chat`, `ChatImage`, `SendMessage`, `AnswerQuestions`, `DismissQuestions`, `RequestHint`, `StopAgent` | ending the thread agents as the app quits (`ServiceShutdown`) |
-| `SettingsService` | `settings.Service` (`internal/settings/service.go`) | `Load`, `Save`, `Models`, `Check`, `Environment` | |
+| `SettingsService` | `settings.Service` (`internal/settings/service.go`) | `Load`, `Save`, `Models`, `Diagnose`, `Environment` | |
 | `EditorService` | `editor.Service` (`internal/editor/editor.go`) | `StartLanguageServer`, `SendLanguageServer`, `StopLanguageServer` | stopping the language servers as the app quits (`ServiceShutdown`) |
 | `CopilotService` | `copilot.Service` (`internal/copilot/copilot.go`) | `Setup`, `Install`, `SignIn`, `FinishSignIn`, `SignOut`, `Complete`, `Shown`, `Accepted`, `Focus`, `CloseFiles` | stopping Copilot's language server as the app quits (`ServiceShutdown`) |
 | `GitHubService` | `github.Service` (`internal/github/service.go`) | `Account`, `SignIn`, `FinishSignIn`, `SignOut`, `WorkspaceStatus`, `Statuses`, `LinkWorkspace`, `UnlinkWorkspace`, `SyncWorkspace`, `SyncAll`, `RemoteWorkspaces`, `DownloadWorkspace`, `ResolveConflict`, `NotifyOpen` | background sync loop and push-only flush on quit (`ServiceShutdown`, after Chat ends the agents) |

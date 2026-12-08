@@ -40,7 +40,7 @@ func TestLiveClaudePermissions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	var warnings []string
-	sess, err := Start(ctx, "claude", Options{
+	sess, err := Start(ctx, Claude, Options{
 		Cwd: ws, MCPName: "tutortop", MCPURL: "http://127.0.0.1:1/mcp",
 		Instructions: "You are being tested by an automated harness. Follow instructions exactly.",
 	}, func(ev Event) {
@@ -93,7 +93,7 @@ func TestLiveClaudeSubagents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	var subagents, ended []string
-	sess, err := Start(ctx, "claude", Options{
+	sess, err := Start(ctx, Claude, Options{
 		Cwd: ws, MCPName: "tutortop", MCPURL: "http://127.0.0.1:1/mcp", Subagents: true,
 		Instructions: "You are being tested by an automated harness. Follow instructions exactly.",
 	}, func(ev Event) {
@@ -166,7 +166,7 @@ func TestLiveAntigravityPermissions(t *testing.T) {
 	defer cancel()
 	titles := map[string]string{}
 	var finished []string // titles of the tool calls that finished
-	sess, err := Start(ctx, "antigravity", Options{
+	sess, err := Start(ctx, Antigravity, Options{
 		Cwd: ws, MCPName: "tutortop", MCPURL: "http://127.0.0.1:1/mcp", Model: "gemini-3.8-flash",
 		Instructions: "You are being tested by an automated harness. Follow instructions exactly.",
 	}, func(ev Event) {
@@ -247,7 +247,7 @@ func TestLiveCodexOnlyTutortopMCP(t *testing.T) {
 	var mu sync.Mutex
 	var tools []string
 	var reply strings.Builder
-	sess, err := Start(ctx, "codex", Options{
+	sess, err := Start(ctx, Codex, Options{
 		Cwd: t.TempDir(), MCPName: "tutortop", MCPURL: ours, Binary: wrapper,
 		Instructions: "You are being tested by an automated harness. Follow instructions exactly.",
 	}, func(ev Event) {

@@ -257,10 +257,10 @@ func TestClearUnsolvedNeverReusesDeletedIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	record(t, w, workspace.Attempt{TaskID: t1.ID, Kind: workspace.AttemptHint, HintLevel: 2})
-	if err := w.SetResumeID("claude", workspace.LessonThread(l1.ID).String(), "old-lesson-sess"); err != nil {
+	if err := w.SetResumeID("claude", workspace.LessonThread(l1.ID), "old-lesson-sess"); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.SetResumeID("claude", workspace.TaskThread(t1.ID).String(), "old-task-sess"); err != nil {
+	if err := w.SetResumeID("claude", workspace.TaskThread(t1.ID), "old-task-sess"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -396,7 +396,7 @@ func TestClearUnsolvedPreservesChatsOnMetadataFailure(t *testing.T) {
 	if lessons, err := w.Lessons(); err != nil || len(lessons) != 1 || lessons[0].ID != la.ID {
 		t.Errorf("lessons after rollback = %+v, err=%v; want %s intact", lessons, err, la.ID)
 	}
-	chat, err := w.Chat(thread)
+	chat, err := w.Chat(workspace.LessonThread(la.ID))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -64,7 +64,7 @@ func TestTranscriptShowsWorkingLive(t *testing.T) {
 	if got := shown(); !reflect.DeepEqual(got, want) {
 		t.Errorf("shown:\n%+v\nwant:\n%+v", got, want)
 	}
-	chat, _ := w.Chat("plan")
+	chat, _ := w.Chat(workspace.PlanThread)
 	if len(chat) != 1 || chat[0].Role != workspace.RoleAssistant || chat[0].Text != "Here it is." {
 		t.Errorf("chat = %+v, want only the reply", chat)
 	}
@@ -102,7 +102,7 @@ func TestTranscriptSavesOnlyWorkThatHappened(t *testing.T) {
 	tool(agent.Tool{ID: "4", Status: agent.ToolRunning, Kind: agent.ToolFetch, Title: "Searched the web: iterators"})
 	tr.endTurn()
 
-	chat, err := w.Chat("plan")
+	chat, err := w.Chat(workspace.PlanThread)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestTranscriptCloseSavesStreamedTextAndIgnoresLateEvents(t *testing.T) {
 	tr.handle(agent.Event{Kind: agent.EventThinking, Text: "ignored"})
 	tr.endTurn()
 
-	chat, err := w.Chat("plan")
+	chat, err := w.Chat(workspace.PlanThread)
 	if err != nil {
 		t.Fatal(err)
 	}

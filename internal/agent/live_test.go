@@ -17,8 +17,8 @@ import (
 )
 
 func TestLive(t *testing.T) {
-	for _, provider := range []string{"claude", "codex", "antigravity"} {
-		t.Run(provider, func(t *testing.T) {
+	for _, provider := range []ProviderID{Claude, Codex, Antigravity} {
+		t.Run(string(provider), func(t *testing.T) {
 			url, called := probeMCP(t, nil)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()

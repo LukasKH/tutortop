@@ -16,10 +16,10 @@ import (
 	"github.com/LukasKH/tutortop/internal/text"
 )
 
-// Check is what trying an agent's CLI found: its version, the account it's
+// Diagnosis is what trying an agent's CLI found: its version, the account it's
 // signed in with, and the models it offers. Problem says what went wrong and
 // how to fix it; "" means the agent is ready.
-type Check struct {
+type Diagnosis struct {
 	Version string `json:"version,omitempty"`
 	// Account is the plan signed in with, such as "Claude Max", "ChatGPT
 	// Plus" or "Google AI Pro"; "" if the CLI doesn't say.
@@ -36,12 +36,12 @@ type Limit struct {
 	ResetsAt      string  `json:"resetsAt,omitempty"` // RFC 3339
 }
 
-// Check tries the provider's CLI, binary as in Options.Binary: it asks for
+// Diagnose tries the provider's CLI, binary as in Options.Binary: it asks for
 // the version, the account and the models. Codex and Antigravity answer from
 // a short session, which also proves they're signed in.
-func (p Provider) Check(ctx context.Context, binary string) Check {
+func (p Provider) Diagnose(ctx context.Context, binary string) Diagnosis {
 	binary = cmp.Or(binary, p.Binary)
-	var c Check
+	var c Diagnosis
 	version, err := output(ctx, binary, "--version")
 	if err != nil {
 		c.Problem = fmt.Sprintf("%s didn't run: %v", binary, err)
@@ -55,7 +55,7 @@ func (p Provider) Check(ctx context.Context, binary string) Check {
 		}
 	case Codex:
 		var info codexInfo
-		info, err = codexCheck(ctx, binary)
+		info, err = codexDiagnose(ctx, binary)
 		c.Account, c.Limits, c.Models = info.account, info.limits, info.models
 	case Antigravity:
 		c.Models, c.Account, err = askAntigravity(ctx, binary)

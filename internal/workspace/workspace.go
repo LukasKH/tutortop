@@ -307,7 +307,8 @@ func (w *Workspace) UseProvider(provider string) (map[string]string, error) {
 
 // SetResumeID records the id a thread's conversation resumes from. An id
 // from an agent the workspace has since switched away from is dropped.
-func (w *Workspace) SetResumeID(provider, thread, id string) error {
+func (w *Workspace) SetResumeID(provider string, t Thread, id string) error {
+	thread := t.String()
 	return w.updateLocal(func(ls *localState) bool {
 		if ls.Provider != provider || ls.ResumeIDs[thread] == id {
 			return false

@@ -244,7 +244,7 @@ func (tt *tools) caller(t *testing.T, w *workspace.Workspace, thread workspace.T
 // noChecks shows sandbox checks nowhere.
 type noChecks struct{}
 
-func (noChecks) StartCheck(string, events.SandboxCheck) mcp.Check { return func(bool) {} }
+func (noChecks) StartCheck(string, events.SandboxCheck) mcp.FinishCheck { return func(bool) {} }
 
 // planned gives a workspace an approved curriculum with these objectives.
 func planned(t *testing.T, w *workspace.Workspace, objectives ...string) {

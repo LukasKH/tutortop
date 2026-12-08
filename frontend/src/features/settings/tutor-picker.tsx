@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, RefreshCw } from "lucide-react";
 import { RadioGroup as RadioGroupPrimitive, Tabs as TabsPrimitive } from "radix-ui";
-import { errorText, type Model, type Prefs, type ProviderStatus } from "@/lib/api";
+import { errorText, type Model, type Prefs, type ProviderID, type ProviderStatus } from "@/lib/api";
 import { agentOn, checkEnvironment, currentModel, effortLabel, loadModels, useCheckingEnvironment, useEnvironment, useModels } from "@/lib/agents";
 import { cn } from "@/lib/utils";
 import { useSettings } from "@/features/settings/use-settings";
@@ -52,7 +52,7 @@ export function TutorNote({ className }: { className?: string }) {
 function Panel({ settings, onChange }: { settings: Prefs; onChange: (next: Prefs) => Promise<void> }) {
   const env = useEnvironment();
   const checkingEnv = useCheckingEnvironment();
-  const [shown, setShown] = useState(settings.agent);
+  const [shown, setShown] = useState<string>(settings.agent);
   const [error, setError] = useState("");
 
   // Until the first check of what's installed arrives, at least the chosen agent.
@@ -62,7 +62,7 @@ function Panel({ settings, onChange }: { settings: Prefs; onChange: (next: Prefs
   );
   const provider = providers.find((p) => p.id === shown);
 
-  function choose(agent: string, model: string, effort: string) {
+  function choose(agent: ProviderID, model: string, effort: string) {
     setError("");
     onChange({ ...settings, agent, models: { ...settings.models, [agent]: { model, effort } } }).catch((e) => setError(errorText(e)));
   }
@@ -140,7 +140,7 @@ function AgentModels({
   active: boolean;
   /** The agent's saved model and effort; "" for the agent's default. */
   choice: { model: string; effort: string };
-  onChoose: (agent: string, model: string, effort: string) => void;
+  onChoose: (agent: ProviderID, model: string, effort: string) => void;
 }) {
   const models = useModels(provider.id);
   const [loadError, setLoadError] = useState("");

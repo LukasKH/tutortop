@@ -58,9 +58,9 @@ func (s *TaskService) RunTests(wsID, taskID string, files sandbox.Files, submit 
 	if err := w.SaveWork(taskID, files); err != nil {
 		return sandbox.Result{}, err
 	}
-	mode := workspace.CheckVisible
+	mode := workspace.RunVisible
 	if submit {
-		mode = workspace.CheckSubmit
+		mode = workspace.RunSubmit
 	}
 	job, err := w.Job(taskID, mode)
 	if err != nil {

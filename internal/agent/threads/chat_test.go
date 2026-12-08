@@ -19,7 +19,7 @@ func TestSendMessageWithImages(t *testing.T) {
 	plan := workspace.PlanThread.String()
 
 	// Only a picture, no words.
-	if err := chat.SendMessage(w.ID, " ", plan, [][]byte{png}); err != nil {
+	if err := chat.SendMessage(w.ID, plan, " ", [][]byte{png}); err != nil {
 		t.Fatal(err)
 	}
 	turn := fake.next(t)
@@ -43,10 +43,10 @@ func TestSendMessageWithImages(t *testing.T) {
 	for i := range tooMany {
 		tooMany[i] = png
 	}
-	if err := chat.SendMessage(w.ID, "look", plan, tooMany); err == nil {
+	if err := chat.SendMessage(w.ID, plan, "look", tooMany); err == nil {
 		t.Error("sent a message with too many images")
 	}
-	if err := chat.SendMessage(w.ID, "look", plan, [][]byte{[]byte("%PDF-1.7")}); err == nil {
+	if err := chat.SendMessage(w.ID, plan, "look", [][]byte{[]byte("%PDF-1.7")}); err == nil {
 		t.Error("sent a message with a PDF")
 	}
 	if items, _ := chat.Chat(w.ID, plan); len(items) != 1 {

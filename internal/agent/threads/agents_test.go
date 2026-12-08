@@ -94,7 +94,7 @@ func TestWriterEndsAfterItsTurn(t *testing.T) {
 	again.end(errors.New("turn ended in Antigravity after Tutortop refused read_file"))
 	eventually(t, "failed writer gone", func() bool {
 		busy, _, _ := ag.State(w.ID)
-		return len(busy) == 0 && again.s.closed.Load() && failures(w, writer.String()) == 1
+		return len(busy) == 0 && again.s.closed.Load() && failures(w, writer) == 1
 	})
 	queue(t, ag, w, writer, "write")
 	if retry := fake.next(t); retry.s == again.s {
@@ -135,7 +135,7 @@ func TestStuckWriterIsEnded(t *testing.T) {
 		b, _, _ := ag.State(w.ID)
 		return !b[writer.String()] && stuck.s.closed.Load() && busy.last(writer.String()) == "idle"
 	})
-	eventually(t, "failure shown", func() bool { return failures(w, writer.String()) == 1 })
+	eventually(t, "failure shown", func() bool { return failures(w, writer) == 1 })
 
 	ag.writerIdle = time.Minute
 	queue(t, ag, w, writer, "write")
@@ -158,7 +158,7 @@ func TestStoppedWriterEnds(t *testing.T) {
 	queue(t, ag, w, writer, "write")
 	turn := fake.next(t)
 	turn.s.onEvent(agent.Event{Kind: agent.EventThinking, Text: "Drafting"})
-	ag.stop(w.ID, writer.String())
+	ag.stop(w.ID, writer)
 	if !idle() || !turn.s.closed.Load() || busy.last(writer.String()) != "idle" {
 		t.Fatalf("after stop: idle %v, closed %v, last event %q", idle(), turn.s.closed.Load(), busy.last(writer.String()))
 	}
@@ -173,7 +173,7 @@ func TestStoppedWriterEnds(t *testing.T) {
 
 	fake.holdStart = make(chan struct{})
 	queue(t, ag, w, writer, "write")
-	ag.stop(w.ID, writer.String())
+	ag.stop(w.ID, writer)
 	if !idle() {
 		t.Fatal("busy after stopping while opening")
 	}
@@ -186,7 +186,7 @@ func TestStoppedWriterEnds(t *testing.T) {
 	}
 	again.end(nil)
 	eventually(t, "idle", idle)
-	if n := failures(w, writer.String()); n != 0 {
+	if n := failures(w, writer); n != 0 {
 		t.Fatalf("%d failures shown for a stop", n)
 	}
 }
@@ -214,7 +214,7 @@ func TestWriterWatchdogAndChecksRaceSafely(t *testing.T) {
 	// Stopping writer 1 while its check is running and retrying starts writer 2;
 	// writer 1's late finish call must not touch writer 2.
 	finishOld := ag.StartCheck(w.ID, events.SandboxCheck{Kind: events.CheckTask, Thread: writer.String(), Title: "Old check"})
-	ag.stop(w.ID, writer.String())
+	ag.stop(w.ID, writer)
 	queue(t, ag, w, writer, "write again")
 	second := fake.next(t)
 	finishOld.Fail()
@@ -335,7 +335,7 @@ func TestIdleTutorsCloseWhenAnotherStarts(t *testing.T) {
 func TestStopAfterTurnEndsKeepsNextMessage(t *testing.T) {
 	ag, fake, w := newHeldAgents(t)
 	// onDone runs after the turn's reply is in, but before the thread shows idle.
-	stopLate := func() { ag.stop(w.ID, "plan") }
+	stopLate := func() { ag.stop(w.ID, workspace.PlanThread) }
 	if err := ag.trySend(w, workspace.PlanThread, Message{Role: workspace.RoleUser, Shown: "explain", Agent: "explain"}, stopLate); err != nil {
 		t.Fatal(err)
 	}
@@ -354,9 +354,9 @@ func TestStopPostsNoticeAfterReply(t *testing.T) {
 	queue(t, ag, w, workspace.PlanThread, "explain")
 	turn := fake.next(t)
 	turn.s.onEvent(agent.Event{Kind: agent.EventText, Text: "Well, "})
-	ag.stop(w.ID, "plan")
-	eventually(t, "stopped", func() bool { c, _ := w.Chat("plan"); return len(c) == 2 })
-	chat, _ := w.Chat("plan")
+	ag.stop(w.ID, workspace.PlanThread)
+	eventually(t, "stopped", func() bool { c, _ := w.Chat(workspace.PlanThread); return len(c) == 2 })
+	chat, _ := w.Chat(workspace.PlanThread)
 	if chat[0].Role != workspace.RoleAssistant || chat[0].Text != "Well, " || chat[1].Role != workspace.RoleNotice {
 		t.Fatalf("chat = %+v", chat)
 	}
@@ -372,11 +372,11 @@ func TestStopWhileOpeningCancelsChatTurn(t *testing.T) {
 
 	fake.holdStart = make(chan struct{})
 	queue(t, ag, w, thread, "first prompt")
-	ag.stop(w.ID, thread.String())
+	ag.stop(w.ID, thread)
 	if !idle() {
 		t.Fatal("chat thread still busy after Stop during CLI startup")
 	}
-	chat, _ := w.Chat(thread.String())
+	chat, _ := w.Chat(thread)
 	if len(chat) != 1 || chat[0].Role != workspace.RoleNotice || !strings.Contains(chat[0].Text, "Stopped") {
 		t.Fatalf("chat after early stop = %+v, want Stopped notice", chat)
 	}
@@ -416,7 +416,7 @@ func TestSupersedeTurnDropsTrailingProse(t *testing.T) {
 	second.end(nil)
 	eventually(t, "plan idle", func() bool { b, _, _ := ag.State(w.ID); return !b["plan"] })
 
-	chat, _ := w.Chat("plan")
+	chat, _ := w.Chat(workspace.PlanThread)
 	if len(chat) != 3 {
 		t.Fatalf("chat = %+v, want 3 items (pre-approval prose, mark, post-approval reply)", chat)
 	}
@@ -496,7 +496,7 @@ func TestWriterNudgesIncompleteTurnAndReportsMissing(t *testing.T) {
 	saveTask("go.one")
 	nudge1.end(nil)
 	eventually(t, "w1 idle", func() bool { b, _, _ := ag.State(w.ID); return !b[w1.String()] })
-	if n := failures(w, w1.String()); n != 0 {
+	if n := failures(w, w1); n != 0 {
 		t.Fatalf("w1 failures = %d, want 0", n)
 	}
 
@@ -510,7 +510,7 @@ func TestWriterNudgesIncompleteTurnAndReportsMissing(t *testing.T) {
 	nudge2.end(nil)
 	eventually(t, "w2 idle with failure", func() bool {
 		b, _, _ := ag.State(w.ID)
-		return !b[w2.String()] && failures(w, w2.String()) == 1
+		return !b[w2.String()] && failures(w, w2) == 1
 	})
 
 	// go.three: publishes nothing on turn 1 -> posts failure immediately without hanging on a nudge.
@@ -520,7 +520,7 @@ func TestWriterNudgesIncompleteTurnAndReportsMissing(t *testing.T) {
 	t3.end(nil)
 	eventually(t, "w3 idle with failure", func() bool {
 		b, _, _ := ag.State(w.ID)
-		return !b[w3.String()] && failures(w, w3.String()) == 1
+		return !b[w3.String()] && failures(w, w3) == 1
 	})
 }
 
@@ -547,8 +547,8 @@ func TestFailedAgentIsReplaced(t *testing.T) {
 	}
 	// One for the failed start, though two messages waited for it, and one
 	// for the crash.
-	eventually(t, "failures shown", func() bool { return failures(w, "plan") >= 2 })
-	if n := failures(w, "plan"); n != 2 {
+	eventually(t, "failures shown", func() bool { return failures(w, workspace.PlanThread) >= 2 })
+	if n := failures(w, workspace.PlanThread); n != 2 {
 		t.Fatalf("%d failures shown", n)
 	}
 }
@@ -615,7 +615,7 @@ func TestRewriteAfterGateLifecycle(t *testing.T) {
 			t.Fatal("writer started before planner finished")
 		}
 
-		ag.stop(w.ID, workspace.PlanThread.String())
+		ag.stop(w.ID, workspace.PlanThread)
 		drainWriters(t, fake, "go.one")
 		eventually(t, "all threads idle", func() bool { b, _, _ := ag.State(w.ID); return len(b) == 0 })
 	})
@@ -672,7 +672,7 @@ func TestRewriteAfterGateLifecycle(t *testing.T) {
 		}
 
 		// Stop w1 while waiting; when planner completes, only w2 should start.
-		ag.stop(w.ID, w1.String())
+		ag.stop(w.ID, w1)
 		if b, _, _ := ag.State(w.ID); b[w1.String()] || !b[w2.String()] {
 			t.Fatalf("after stopping w1: busy = %v", b)
 		}
@@ -827,7 +827,7 @@ type heldAgents struct {
 	turns     chan heldTurn // turns that have started
 }
 
-func (f *heldAgents) Start(ctx context.Context, _ string, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error) {
+func (f *heldAgents) Start(ctx context.Context, _ agent.ProviderID, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error) {
 	if f.holdStart != nil {
 		<-f.holdStart
 	}
@@ -892,7 +892,7 @@ func (s *heldSession) Cancel() {
 func (s *heldSession) Close() error { s.closed.Store(true); return nil }
 
 // failures counts the failures shown in a thread's chat.
-func failures(w *workspace.Workspace, thread string) (n int) {
+func failures(w *workspace.Workspace, thread workspace.Thread) (n int) {
 	chat, _ := w.Chat(thread)
 	for _, c := range chat {
 		if c.Status == workspace.ChatFailed {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Dialogs } from "@wailsio/runtime";
 import { errorText, type Limit, type ProviderStatus } from "@/lib/api";
-import { agentOn, checkAgent, checkEnvironment, useCheck, useChecking, useEnvironment } from "@/lib/agents";
+import { agentOn, checkEnvironment, diagnoseAgent, useDiagnosing, useDiagnosis, useEnvironment } from "@/lib/agents";
 import { useSettings } from "@/features/settings/use-settings";
 import { AgentIcon } from "@/components/agent-icon";
 import { ErrorText } from "@/components/error-text";
@@ -34,8 +34,8 @@ export function AgentsSetting() {
 
 function AgentRow({ provider: p }: { provider: ProviderStatus }) {
   const { settings, change } = useSettings();
-  const checked = useCheck(p.id);
-  const checking = useChecking(p.id);
+  const checked = useDiagnosis(p.id);
+  const checking = useDiagnosing(p.id);
   const [error, setError] = useState("");
   const path = p.path ?? "";
   // A check of another CLI (its path changed since) doesn't count.
@@ -43,7 +43,7 @@ function AgentRow({ provider: p }: { provider: ProviderStatus }) {
 
   function check() {
     setError("");
-    checkAgent(p.id, path).catch((e) => setError(errorText(e)));
+    diagnoseAgent(p.id, path).catch((e) => setError(errorText(e)));
   }
 
   // Each installed agent's CLI is checked once a session, and again when it
@@ -52,7 +52,7 @@ function AgentRow({ provider: p }: { provider: ProviderStatus }) {
   useEffect(() => {
     if (!unchecked) return;
     let cancelled = false;
-    checkAgent(p.id, path).catch((e) => {
+    diagnoseAgent(p.id, path).catch((e) => {
       if (!cancelled) setError(errorText(e));
     });
     return () => {

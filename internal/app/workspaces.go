@@ -71,7 +71,7 @@ func (s *WorkspaceService) CreateWorkspace(title, icon string) (string, error) {
 			return "", fmt.Errorf("you already have a workspace called “%s”; pick another name", e.Title)
 		}
 	}
-	w, err := s.store.Create(title, provider)
+	w, err := s.store.Create(title, string(provider))
 	if err != nil {
 		return "", err
 	}
@@ -89,11 +89,11 @@ func (s *WorkspaceService) CreateWorkspace(title, icon string) (string, error) {
 
 // DeleteWorkspace stops the workspace's agents and language servers, then
 // deletes its files and its runs' cache for good.
-func (s *WorkspaceService) DeleteWorkspace(id string) error {
-	s.agents.EndWorkspace(id)
-	s.servers.StopWorkspace(id)
-	go s.removeCache(id)
-	return s.store.Delete(id)
+func (s *WorkspaceService) DeleteWorkspace(wsID string) error {
+	s.agents.EndWorkspace(wsID)
+	s.servers.StopWorkspace(wsID)
+	go s.removeCache(wsID)
+	return s.store.Delete(wsID)
 }
 
 // WorkspaceSnapshot is everything the workspace screen shows, read at one
@@ -120,8 +120,8 @@ type WorkspaceSnapshot struct {
 	Seq uint64 `json:"seq"`
 }
 
-func (s *WorkspaceService) Workspace(id string) (WorkspaceSnapshot, error) {
-	w, err := s.store.Open(id)
+func (s *WorkspaceService) Workspace(wsID string) (WorkspaceSnapshot, error) {
+	w, err := s.store.Open(wsID)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
@@ -142,7 +142,7 @@ func (s *WorkspaceService) Workspace(id string) (WorkspaceSnapshot, error) {
 	st.Tasks, _ = w.TaskStatuses()
 	st.Lessons, _ = w.LessonStatuses()
 	st.Questions = w.PendingQuestions()
-	st.Busy, st.Checks, st.Seq = s.agents.State(id)
+	st.Busy, st.Checks, st.Seq = s.agents.State(wsID)
 	return st, nil
 }
 

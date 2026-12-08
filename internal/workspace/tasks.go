@@ -273,17 +273,17 @@ func (w *Workspace) ResetWork(id string) error {
 	return nil
 }
 
-// CheckMode controls which tests Job includes.
-type CheckMode int
+// RunMode controls which tests Job includes.
+type RunMode int
 
 const (
-	CheckVisible CheckMode = iota // Run: visible tests only
-	CheckSubmit                   // Submit: visible and hidden tests
+	RunVisible RunMode = iota // Run: visible tests only
+	RunSubmit                 // Submit: visible and hidden tests
 )
 
-// Job builds a check run for the learner's current code. CheckSubmit also
+// Job builds a test run for the learner's current code. RunSubmit also
 // includes the hidden tests.
-func (w *Workspace) Job(id string, mode CheckMode) (sandbox.Job, error) {
+func (w *Workspace) Job(id string, mode RunMode) (sandbox.Job, error) {
 	info, err := w.taskInfo(id)
 	if err != nil {
 		return sandbox.Job{}, err
@@ -301,8 +301,8 @@ func (w *Workspace) Job(id string, mode CheckMode) (sandbox.Job, error) {
 		return job, err
 	}
 	switch mode {
-	case CheckVisible:
-	case CheckSubmit:
+	case RunVisible:
+	case RunSubmit:
 		if job.HiddenTests, err = readFiles(w.private("tasks", id, "hidden")); err != nil {
 			return job, err
 		}

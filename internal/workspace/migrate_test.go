@@ -172,7 +172,7 @@ func assertMigratedWorkspace(t *testing.T, s *workspace.Store, w *workspace.Work
 	if d, err := reopened.Lesson(lessonID); err != nil || len(d.Quiz) != 3 {
 		t.Fatalf("Lesson after migration = %+v, %v", d, err)
 	}
-	if job, err := reopened.Job(taskID, workspace.CheckSubmit); err != nil || len(job.Tests) == 0 || len(job.HiddenTests) == 0 {
+	if job, err := reopened.Job(taskID, workspace.RunSubmit); err != nil || len(job.Tests) == 0 || len(job.HiddenTests) == 0 {
 		t.Fatalf("Job after migration = %+v, %v", job, err)
 	}
 	if got, ok := reopened.LastRun(taskID); !ok || !reflect.DeepEqual(got, lastRun) {

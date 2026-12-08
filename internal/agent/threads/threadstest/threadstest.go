@@ -9,15 +9,15 @@ import (
 )
 
 // CLI is a threads.CLI that opens sessions by calling itself.
-type CLI func(ctx context.Context, provider string, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error)
+type CLI func(ctx context.Context, provider agent.ProviderID, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error)
 
-func (f CLI) Start(ctx context.Context, provider string, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error) {
+func (f CLI) Start(ctx context.Context, provider agent.ProviderID, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error) {
 	return f(ctx, provider, opts, onEvent)
 }
 
 // Quiet is a CLI whose sessions take every message and never answer.
 func Quiet() CLI {
-	return func(context.Context, string, agent.Options, func(agent.Event)) (agent.Session, error) {
+	return func(context.Context, agent.ProviderID, agent.Options, func(agent.Event)) (agent.Session, error) {
 		return quietSession{}, nil
 	}
 }

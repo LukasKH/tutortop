@@ -77,13 +77,13 @@ type Message struct {
 // CLI opens a session with an agent's CLI. InstalledCLI opens the
 // learner's own; tests fake it.
 type CLI interface {
-	Start(ctx context.Context, provider string, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error)
+	Start(ctx context.Context, provider agent.ProviderID, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error)
 }
 
 // InstalledCLI starts the agent CLI installed on the computer.
 type InstalledCLI struct{}
 
-func (InstalledCLI) Start(ctx context.Context, provider string, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error) {
+func (InstalledCLI) Start(ctx context.Context, provider agent.ProviderID, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error) {
 	return agent.Start(ctx, provider, opts, onEvent)
 }
 
@@ -108,11 +108,11 @@ func (ag *Agents) TrySend(w *workspace.Workspace, t workspace.Thread, m Message)
 // snapshot read before an event doesn't undo it.
 
 // StartCheck tells the UI a sandbox check has started (mcp.Checks) and
-// returns a Check that reports it finished. A writer's check is kept on its
+// returns a FinishCheck that reports it finished. A writer's check is kept on its
 // threadAgent so the objective's page shows it even after the learner looks
 // away, and goes when the writer does; a finish call from an ended writer is
 // ignored so it can't overwrite a retry's check or watchdog.
-func (ag *Agents) StartCheck(wsID string, c events.SandboxCheck) mcp.Check {
+func (ag *Agents) StartCheck(wsID string, c events.SandboxCheck) mcp.FinishCheck {
 	key := threadKey{wsID, c.Thread}
 	c.Running = true
 	ag.mu.Lock()
@@ -292,9 +292,9 @@ func (ag *Agents) queue(w *workspace.Workspace, t workspace.Thread, msg prompt) 
 // posts the notice so the queued prompt doesn't run once it opens.
 // A writer has only the one turn, so stop ends it instead, even while its
 // CLI is still opening or doesn't answer an interrupt.
-func (ag *Agents) stop(wsID, thread string) {
+func (ag *Agents) stop(wsID string, t workspace.Thread) {
 	ag.mu.Lock()
-	ta := ag.agents[threadKey{wsID, thread}]
+	ta := ag.agents[threadKey{wsID, t.String()}]
 	if ta == nil {
 		ag.mu.Unlock()
 		return
@@ -456,7 +456,7 @@ func (ag *Agents) open(ctx context.Context, w *workspace.Workspace, ta *threadAg
 	}
 	// This also switches the workspace to the agent in the settings, which
 	// forgets the other agent's saved conversations.
-	saved, err := w.UseProvider(ta.cfg.Provider)
+	saved, err := w.UseProvider(string(ta.cfg.Provider))
 	if err != nil {
 		return nil, err
 	}
@@ -479,7 +479,7 @@ func (ag *Agents) open(ctx context.Context, w *workspace.Workspace, ta *threadAg
 	// Saved before the first turn, so the id is on disk even if the app
 	// quits during it.
 	if err == nil && resume {
-		_ = w.SetResumeID(ta.cfg.Provider, ta.key.name, cli.ID())
+		_ = w.SetResumeID(string(ta.cfg.Provider), ta.thread, cli.ID())
 	}
 	return cli, err
 }
@@ -742,7 +742,7 @@ type threadKey struct{ ws, name string }
 // agentConfig is what a thread's agent is started with. One started with an
 // older config restarts once it's idle.
 type agentConfig struct {
-	Provider string
+	Provider agent.ProviderID
 	Binary   string // the CLI's path from the settings; "" finds it on PATH
 	Model    string
 	Effort   string
@@ -750,8 +750,8 @@ type agentConfig struct {
 
 // configOf is the agent, CLI, model and effort the settings choose.
 func configOf(s settings.Prefs) agentConfig {
-	c := s.Models[s.Provider]
-	return agentConfig{Provider: s.Provider, Binary: s.Agents[s.Provider].Path, Model: c.Model, Effort: c.Effort}
+	c := s.Models[string(s.Provider)]
+	return agentConfig{Provider: s.Provider, Binary: s.Agents[string(s.Provider)].Path, Model: c.Model, Effort: c.Effort}
 }
 
 // firstSeq is where Agents.seq starts. Counting from the time in

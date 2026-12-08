@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/LukasKH/tutortop/internal/sandbox"
+	"github.com/LukasKH/tutortop/internal/workspace"
 )
 
 // A pass the attempt log can't record isn't announced: the learner would be
@@ -32,7 +33,7 @@ func TestUnrecordedPassIsNotAnnounced(t *testing.T) {
 	if res.Status != sandbox.StatusPassed {
 		t.Fatalf("the reference %s, want passed:\n%s", res.Status, res.Output)
 	}
-	if chat, _ := w.Chat(taskID); len(chat) != 0 {
+	if chat, _ := w.Chat(workspace.TaskThread(taskID)); len(chat) != 0 {
 		t.Fatalf("task chat %+v, want no pass notice", chat)
 	}
 	tutor.noMoreTurns(t)

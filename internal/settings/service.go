@@ -39,7 +39,7 @@ func (s *Service) Save(p Prefs) error { return s.store.Save(p) }
 
 // Models lists the models an agent offers, with their reasoning efforts.
 // Codex and Antigravity are asked live; answers are kept for a few minutes.
-func (s *Service) Models(ctx context.Context, provider string) ([]agent.Model, error) {
+func (s *Service) Models(ctx context.Context, provider agent.ProviderID) ([]agent.Model, error) {
 	p, ok := agent.Lookup(provider)
 	if !ok {
 		return nil, fmt.Errorf("unknown agent %q", provider)
@@ -47,17 +47,17 @@ func (s *Service) Models(ctx context.Context, provider string) ([]agent.Model, e
 	return s.models.list(ctx, p, s.store.Load().binary(p))
 }
 
-// Check tries an agent's CLI: its version, its sign-in and its models. The
+// Diagnose tries an agent's CLI: its version, its sign-in and its models. The
 // models it finds replace the cached ones.
-func (s *Service) Check(ctx context.Context, provider string) (agent.Check, error) {
+func (s *Service) Diagnose(ctx context.Context, provider agent.ProviderID) (agent.Diagnosis, error) {
 	p, ok := agent.Lookup(provider)
 	if !ok {
-		return agent.Check{}, fmt.Errorf("unknown agent %q", provider)
+		return agent.Diagnosis{}, fmt.Errorf("unknown agent %q", provider)
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	binary := s.store.Load().binary(p)
-	c := p.Check(ctx, binary)
+	c := p.Diagnose(ctx, binary)
 	if c.Problem == "" {
 		s.models.put(p, binary, c.Models)
 	} else {
@@ -77,7 +77,7 @@ func (s *Service) Environment() Environment {
 	prefs := s.store.Load()
 	for _, p := range agent.Providers() {
 		path, err := exec.LookPath(prefs.binary(p))
-		env.Providers = append(env.Providers, ProviderStatus{ID: string(p.ID), Name: p.Name, Binary: p.Binary, Installed: err == nil, Path: path})
+		env.Providers = append(env.Providers, ProviderStatus{ID: p.ID, Name: p.Name, Binary: p.Binary, Installed: err == nil, Path: path})
 	}
 	waitCtx, cancelWait := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelWait()
@@ -111,11 +111,11 @@ type Environment struct {
 
 // ProviderStatus is whether an agent's CLI is installed, and where.
 type ProviderStatus struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Binary    string `json:"binary"` // the CLI's name, looked up on PATH unless the settings give a path
-	Installed bool   `json:"installed"`
-	Path      string `json:"path,omitempty"`
+	ID        agent.ProviderID `json:"id"`
+	Name      string           `json:"name"`
+	Binary    string           `json:"binary"` // the CLI's name, looked up on PATH unless the settings give a path
+	Installed bool             `json:"installed"`
+	Path      string           `json:"path,omitempty"`
 }
 
 // modelCache keeps the models each agent's CLI offers for a few minutes, as

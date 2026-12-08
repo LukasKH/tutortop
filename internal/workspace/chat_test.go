@@ -14,7 +14,7 @@ import (
 // again after a restart, and is saved under the type its bytes tell.
 func TestChatImagesAreKept(t *testing.T) {
 	w := newWorkspace(t)
-	thread := workspace.PlanThread.String()
+	thread := workspace.PlanThread
 	png := []byte("\x89PNG\r\n\x1a\nrest of the picture")
 	img, err := w.SaveChatImage(thread, png)
 	if err != nil {
@@ -23,7 +23,7 @@ func TestChatImagesAreKept(t *testing.T) {
 	if img.MIMEType != "image/png" || filepath.Ext(img.Name) != ".png" {
 		t.Errorf("saved %+v, want a PNG", img)
 	}
-	if err := w.AppendChat(workspace.ChatItem{Thread: thread, Role: workspace.RoleUser, Images: []string{img.Name}}); err != nil {
+	if err := w.AppendChat(workspace.ChatItem{Thread: thread.String(), Role: workspace.RoleUser, Images: []string{img.Name}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -43,7 +43,7 @@ func TestChatImagesAreKept(t *testing.T) {
 	if b, _ := os.ReadFile(got.Path); !bytes.Equal(b, png) || got.MIMEType != "image/png" {
 		t.Errorf("image %+v holds %q, want the PNG", got, b)
 	}
-	if _, err := reopened.ChatImage("0001-other", img.Name); err == nil {
+	if _, err := reopened.ChatImage(workspace.TaskThread("0001-other"), img.Name); err == nil {
 		t.Error("found the image in another thread")
 	}
 	// The chat folder is ignored by git, which would otherwise commit every screenshot.
@@ -67,7 +67,7 @@ func TestChatImageTypes(t *testing.T) {
 		{"empty", "", ""},
 		{"too big", "\x89PNG\r\n\x1a\n" + strings.Repeat("x", workspace.MaxChatImageBytes), ""},
 	} {
-		img, err := w.SaveChatImage(workspace.PlanThread.String(), []byte(c.data))
+		img, err := w.SaveChatImage(workspace.PlanThread, []byte(c.data))
 		if c.mimeType == "" {
 			if err == nil {
 				t.Errorf("%s: saved as %+v, want it refused", c.name, img)

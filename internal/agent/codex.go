@@ -443,9 +443,9 @@ type codexInfo struct {
 	models  []Model
 }
 
-// codexCheck asks a short-lived `codex app-server` for the account it's
+// codexDiagnose asks a short-lived `codex app-server` for the account it's
 // signed in with, its usage limits and the models it offers.
-func codexCheck(ctx context.Context, binary string) (codexInfo, error) {
+func codexDiagnose(ctx context.Context, binary string) (codexInfo, error) {
 	var info codexInfo
 	err := withCodexServer(ctx, binary, func(ctx context.Context, rpc *rpcConn) error {
 		var err error
