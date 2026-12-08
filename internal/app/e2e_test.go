@@ -110,7 +110,7 @@ func (j *journey) writeObjectives(t *testing.T) {
 	if len(st.Lessons) != 1 || len(st.Tasks) != 1 {
 		t.Fatalf("published %d lessons and %d tasks, want 1 of each", len(st.Lessons), len(st.Tasks))
 	}
-	// The app numbers revisions; journeyPlan's own number is ignored.
+	// The app numbers revisions when approving a proposal.
 	if st.Curriculum == nil || st.Curriculum.Revision != 1 {
 		t.Fatalf("approved plan %+v, want revision 1", st.Curriculum)
 	}
@@ -452,7 +452,6 @@ type createTaskOutput struct {
 func journeyPlan(ref string) workspace.Curriculum {
 	return workspace.Curriculum{
 		Language: "go",
-		Revision: 7, // the app numbers revisions itself
 		Modules: []workspace.Module{{
 			ID:         "words",
 			Title:      "Words",
