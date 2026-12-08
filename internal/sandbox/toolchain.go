@@ -85,20 +85,20 @@ func (tc Toolchain) IsTestFile(name string) bool {
 // set_toolchain. The tutor's test command must write a JUnit XML report,
 // which nearly every test framework can do, so one parser covers them all.
 type ToolchainSpec struct {
-	Language       string   `yaml:"language" json:"language" jsonschema:"lowercase id used in the curriculum, e.g. r; not a built-in"`
-	Name           string   `yaml:"name" json:"name" jsonschema:"shown to the learner, e.g. R"`
-	EditorLanguage string   `yaml:"editor_language" json:"editorLanguage" jsonschema:"Monaco language id, e.g. r, rust, javascript, typescript, java, cpp, csharp, ruby, sql; plaintext if none fits"`
-	Dockerfile     string   `yaml:"dockerfile" json:"dockerfile" jsonschema:"for the sandbox image"`
-	TestCommand    string   `yaml:"test_command" json:"testCommand" jsonschema:"shell command run in /work, the task's files"`
-	TestFiles      string   `yaml:"test_files" json:"testFiles" jsonschema:"glob for test file base names, e.g. test-*.R"`
-	LanguageServer []string `yaml:"language_server,omitempty" json:"languageServer,omitempty" jsonschema:"optional argv of an LSP server over stdio, e.g. [\"rust-analyzer\"]"`
-	ExtraFiles     Files    `yaml:"extra_files,omitempty" json:"extraFiles,omitempty" jsonschema:"optional files added to every task, e.g. package.json"`
-	MemoryMB       int      `yaml:"memory_mb,omitempty" json:"memoryMb,omitempty" jsonschema:"optional; see the tool's description"`
-	TimeoutSeconds int      `yaml:"timeout_seconds,omitempty" json:"timeoutSeconds,omitempty" jsonschema:"optional; see the tool's description"`
+	Language       string   `yaml:"language" json:"language"`
+	Name           string   `yaml:"name" json:"name"`
+	EditorLanguage string   `yaml:"editor_language" json:"editorLanguage"`
+	Dockerfile     string   `yaml:"dockerfile" json:"dockerfile"`
+	TestCommand    string   `yaml:"test_command" json:"testCommand"`
+	TestFiles      string   `yaml:"test_files" json:"testFiles"`
+	LanguageServer []string `yaml:"language_server,omitempty" json:"languageServer,omitempty"`
+	ExtraFiles     Files    `yaml:"extra_files,omitempty" json:"extraFiles,omitempty"`
+	MemoryMB       int      `yaml:"memory_mb,omitempty" json:"memoryMb,omitempty"`
+	TimeoutSeconds int      `yaml:"timeout_seconds,omitempty" json:"timeoutSeconds,omitempty"`
 
-	// The fields below tune the built-in languages. set_toolchain's schema
-	// leaves them out, so the tutor's languages report JUnit and keep no
-	// cache.
+	// The fields below tune the built-in languages. set_toolchain's input type
+	// (internal/mcp) leaves them out, so the tutor's languages report JUnit
+	// and keep no cache.
 
 	// Report is how the test command reports results: junit (the default)
 	// or go-json (`go test -json`).
@@ -124,10 +124,10 @@ func (s ToolchainSpec) Toolchain() (Toolchain, error) {
 		add("dockerfile must start with FROM")
 	}
 	if strings.TrimSpace(s.TestCommand) == "" {
-		add("test_command is required")
+		add("testCommand is required")
 	}
 	if _, err := path.Match(s.TestFiles, ""); err != nil || s.TestFiles == "" || strings.ContainsAny(s.TestFiles, "^$/") {
-		add("test_files must be a glob matching a file's base name, like test_*.py, not a regexp or a path")
+		add("testFiles must be a glob matching a file's base name, like test_*.py, not a regexp or a path")
 	}
 	for name := range s.ExtraFiles {
 		if !fs.ValidPath(path.Clean(name)) {
@@ -135,11 +135,11 @@ func (s ToolchainSpec) Toolchain() (Toolchain, error) {
 		}
 	}
 	if s.MemoryMB != 0 && (s.MemoryMB < minMemoryMB || s.MemoryMB > MaxMemoryMB) {
-		add("memory_mb must be from %d to %d", minMemoryMB, MaxMemoryMB)
+		add("memoryMb must be from %d to %d", minMemoryMB, MaxMemoryMB)
 	}
 	// In seconds, as a huge number would overflow a time.Duration.
 	if minSeconds, maxSeconds := int(minTimeout.Seconds()), int(MaxTimeout.Seconds()); s.TimeoutSeconds != 0 && (s.TimeoutSeconds < minSeconds || s.TimeoutSeconds > maxSeconds) {
-		add("timeout_seconds must be from %d to %d", minSeconds, maxSeconds)
+		add("timeoutSeconds must be from %d to %d", minSeconds, maxSeconds)
 	}
 	report, ok := reportFormats[cmp.Or(s.Report, "junit")]
 	if !ok {

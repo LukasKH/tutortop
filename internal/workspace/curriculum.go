@@ -13,8 +13,8 @@ import (
 // Curriculum is the plan: an ordered list of modules, each with objectives.
 // It holds no progress; that is derived from attempts, so the agent can't fake it.
 type Curriculum struct {
-	Revision     int          `yaml:"revision" json:"revision,omitempty" jsonschema:"set by the app; leave out"`
-	Language     string       `yaml:"language" json:"language" jsonschema:"default task language: go, python or a set_toolchain id"`
+	Revision     int          `yaml:"revision" json:"revision,omitempty"`
+	Language     string       `yaml:"language" json:"language"`
 	TaskDefaults TaskDefaults `yaml:"task_defaults" json:"taskDefaults,omitempty"`
 	Modules      []Module     `yaml:"modules" json:"modules"`
 }

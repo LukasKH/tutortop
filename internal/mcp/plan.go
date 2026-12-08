@@ -60,13 +60,24 @@ var proposeCurriculumTool = &mcpsdk.Tool{
 	Description: "Show a curriculum (new or revised) to the learner for approval; never write curriculum.yaml yourself. The app checks that every reference opens. Keep the ids of unchanged objectives so progress carries over. End your turn after calling this.",
 }
 
+type proposeCurriculumInput struct {
+	Language     string                 `json:"language" jsonschema:"default task language: go, python or a set_toolchain id"`
+	TaskDefaults workspace.TaskDefaults `json:"taskDefaults,omitempty"`
+	Modules      []workspace.Module     `json:"modules"`
+}
+
 // proposeCurriculum saves a proposal for the learner to approve. Approving
 // it is the learner's call, in the app, not the agent's.
-func (t *threadTools) proposeCurriculum(ctx context.Context, _ *mcpsdk.CallToolRequest, in workspace.Curriculum) (*mcpsdk.CallToolResult, any, error) {
-	if err := t.links.check(ctx, proposeCurriculumTool, in.URLs()); err != nil {
+func (t *threadTools) proposeCurriculum(ctx context.Context, _ *mcpsdk.CallToolRequest, in proposeCurriculumInput) (*mcpsdk.CallToolResult, any, error) {
+	cur := workspace.Curriculum{
+		Language:     in.Language,
+		TaskDefaults: in.TaskDefaults,
+		Modules:      in.Modules,
+	}
+	if err := t.links.check(ctx, proposeCurriculumTool, cur.URLs()); err != nil {
 		return nil, nil, err
 	}
-	if err := t.w.Propose(in); err != nil {
+	if err := t.w.Propose(cur); err != nil {
 		return nil, nil, fixAndRetry(proposeCurriculumTool, err)
 	}
 	events.Emit(events.CurriculumProposed, events.Workspace{Workspace: t.w.ID})

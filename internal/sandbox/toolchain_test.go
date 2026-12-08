@@ -14,16 +14,16 @@ func TestToolchainSpec(t *testing.T) {
 	}{
 		{"valid", func(*ToolchainSpec) {}, nil},
 		{"language escaping its folder", func(s *ToolchainSpec) { s.Language = "../r" }, []string{"language must be a short lowercase id"}},
-		{"test files as a path", func(s *ToolchainSpec) { s.TestFiles = "tests/test-*.R" }, []string{"test_files must be a glob"}},
+		{"test files as a path", func(s *ToolchainSpec) { s.TestFiles = "tests/test-*.R" }, []string{"testFiles must be a glob"}},
 		{"extra file outside the task", func(s *ToolchainSpec) { s.ExtraFiles = Files{"../DESCRIPTION": ""} }, []string{`extra file "../DESCRIPTION" must be a relative path`}},
 		// A volume there would hide the task's files from the run.
 		{"cache over the task files", func(s *ToolchainSpec) { s.Cache = "/work/.cache" }, []string{"cache must be an absolute folder outside /work"}},
-		{"more memory than a check may have", func(s *ToolchainSpec) { s.MemoryMB = MaxMemoryMB + 1 }, []string{"memory_mb must be from"}},
-		{"negative memory", func(s *ToolchainSpec) { s.MemoryMB = -1 }, []string{"memory_mb must be from"}},
-		{"longer than a check may take", func(s *ToolchainSpec) { s.TimeoutSeconds = int(MaxTimeout.Seconds()) + 1 }, []string{"timeout_seconds must be from"}},
+		{"more memory than a check may have", func(s *ToolchainSpec) { s.MemoryMB = MaxMemoryMB + 1 }, []string{"memoryMb must be from"}},
+		{"negative memory", func(s *ToolchainSpec) { s.MemoryMB = -1 }, []string{"memoryMb must be from"}},
+		{"longer than a check may take", func(s *ToolchainSpec) { s.TimeoutSeconds = int(MaxTimeout.Seconds()) + 1 }, []string{"timeoutSeconds must be from"}},
 		// 2^64 ns plus 5 s: as a time.Duration it would wrap around to 5 s.
-		{"so long it would overflow", func(s *ToolchainSpec) { s.TimeoutSeconds = 18446744079 }, []string{"timeout_seconds must be from"}},
-		{"every problem at once", func(s *ToolchainSpec) { s.Name, s.TestCommand = "", "" }, []string{"name is required", "test_command is required"}},
+		{"so long it would overflow", func(s *ToolchainSpec) { s.TimeoutSeconds = 18446744079 }, []string{"timeoutSeconds must be from"}},
+		{"every problem at once", func(s *ToolchainSpec) { s.Name, s.TestCommand = "", "" }, []string{"name is required", "testCommand is required"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
