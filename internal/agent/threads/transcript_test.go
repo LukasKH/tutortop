@@ -19,7 +19,7 @@ import (
 func TestTranscriptShowsWorkingLive(t *testing.T) {
 	w := newTestWorkspace(t)
 	shown := captureWorking(t, w.ID)
-	tr := newTranscript(w, "plan")
+	tr := newTranscript(w, workspace.PlanThread)
 	curriculum := agent.Tool{ID: "t2", Kind: agent.ToolOther, MCPServer: mcp.Name, MCPTool: "propose_curriculum"}
 	running := curriculum
 	running.Status = agent.ToolRunning
@@ -74,7 +74,7 @@ func TestTranscriptShowsWorkingLive(t *testing.T) {
 func TestTranscriptKeepsLatestThinking(t *testing.T) {
 	w := newTestWorkspace(t)
 	shown := captureWorking(t, w.ID)
-	tr := newTranscript(w, "plan")
+	tr := newTranscript(w, workspace.PlanThread)
 	tr.handle(agent.Event{Kind: agent.EventThinking, Text: strings.Repeat("a", maxThinking)})
 	tr.handle(agent.Event{Kind: agent.EventThinking, Text: "latest"})
 	got := shown()
@@ -89,7 +89,7 @@ func TestTranscriptKeepsLatestThinking(t *testing.T) {
 // the tutor to recover aren't saved.
 func TestTranscriptSavesOnlyWorkThatHappened(t *testing.T) {
 	w := newTestWorkspace(t)
-	tr := newTranscript(w, "plan")
+	tr := newTranscript(w, workspace.PlanThread)
 	tool := func(tool agent.Tool) { tr.handle(agent.Event{Kind: agent.EventTool, Tool: tool}) }
 
 	tool(agent.Tool{ID: "1", Status: agent.ToolRunning, Kind: agent.ToolEdit, Paths: []string{"MISSION.md"}})
@@ -131,7 +131,7 @@ func TestTranscriptSavesOnlyWorkThatHappened(t *testing.T) {
 func TestTranscriptCloseSavesStreamedTextAndIgnoresLateEvents(t *testing.T) {
 	w := newTestWorkspace(t)
 	shown := captureWorking(t, w.ID)
-	tr := newTranscript(w, "plan")
+	tr := newTranscript(w, workspace.PlanThread)
 	tr.handle(agent.Event{Kind: agent.EventThinking, Text: "Thinking"})
 	tr.handle(agent.Event{Kind: agent.EventText, Text: "Partial reply"})
 	tr.handle(agent.Event{Kind: agent.EventThinking, Text: "More"})

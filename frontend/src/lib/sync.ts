@@ -91,7 +91,7 @@ export function applySyncEvent(ev: Sync) {
   }
   const nextStatus: WorkspaceStatus = {
     workspaceId: wsId,
-    state: (ev.state as SyncState) || SyncState.StateLocal,
+    state: ev.state || SyncState.StateLocal,
     repoUrl: ev.repoUrl,
     lastSyncedAt: ev.lastSyncedAt,
     error: ev.error,

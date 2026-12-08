@@ -48,15 +48,15 @@ export function unsolvedWrittenCount(ws: WorkspaceSnapshot | null | undefined, k
   const objectives = ws.progress?.objectives ?? {};
   const unpassed = new Set<string>();
   for (const m of modules) {
-    for (const o of m.objectives ?? []) {
+    for (const o of m.objectives) {
       if (objectives[o.id]?.status !== ObjectiveStatus.ObjectivePassed) unpassed.add(o.id);
     }
   }
   const written = new Set<string>();
-  for (const l of ws.lessons ?? []) {
+  for (const l of ws.lessons) {
     if (l.id !== keepLessonId && unpassed.has(l.objective)) written.add(l.objective);
   }
-  for (const t of ws.tasks ?? []) {
+  for (const t of ws.tasks) {
     if (unpassed.has(t.objective)) written.add(t.objective);
   }
   return written.size;

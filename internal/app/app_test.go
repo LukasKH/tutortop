@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -157,5 +158,35 @@ func needSandbox(t testing.TB, a *testApp) {
 	t.Helper()
 	if err := a.runner.Available(t.Context()); err != nil {
 		t.Fatalf("this test needs Docker or Podman: %v", err)
+	}
+}
+
+// A snapshot's lists reach the frontend as [], never null, even when what's
+// on disk leaves them out: the frontend reads them without checking.
+func TestSnapshotListsAreNeverNull(t *testing.T) {
+	a := newTestApp(t)
+	id, err := a.Workspaces.CreateWorkspace("Learn Go", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := "language: go\nmodules:\n  - id: basics\n    title: Basics\n"
+	if err := os.WriteFile(filepath.Join(a.store.Root, id, "curriculum.yaml"), []byte(plan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := a.Workspaces.Workspace(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"tasks", "lessons", "modules", "objectives", "files"} {
+		if strings.Contains(string(b), `"`+key+`":null`) {
+			t.Errorf("%s is null in %s", key, b)
+		}
+	}
+	if st.Curriculum == nil || len(st.Curriculum.Modules) != 1 || st.Curriculum.Modules[0].Objectives == nil {
+		t.Errorf("curriculum = %+v, want one module with an empty list of objectives", st.Curriculum)
 	}
 }

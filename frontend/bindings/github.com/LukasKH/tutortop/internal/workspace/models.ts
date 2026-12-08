@@ -444,3 +444,20 @@ export interface TaskStatus {
     "passed": boolean;
     "hintLevel": number;
 }
+
+export enum ThreadKind {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = 0,
+
+    PlanKind = 0,
+    TaskKind = 1,
+    LessonKind = 2,
+
+    /**
+     * WriterKind threads aren't shown as chats. The learner doesn't talk in
+     * them, and each ends when its writing is done.
+     */
+    WriterKind = 3,
+};

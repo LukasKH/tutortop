@@ -286,7 +286,7 @@ func waitPlanIdle(t *testing.T, a *testApp, wsID string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !st.Busy[workspace.PlanThread.String()] {
+		if !st.Busy[workspace.PlanThread.String()].Busy {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)

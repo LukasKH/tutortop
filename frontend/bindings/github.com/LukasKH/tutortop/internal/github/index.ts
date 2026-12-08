@@ -6,10 +6,6 @@ export {
     Service
 };
 
-export {
-    SyncState
-} from "./models.js";
-
 export type {
     Account,
     DeviceCode,

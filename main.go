@@ -124,7 +124,7 @@ func registerEvents() {
 	application.RegisterEvent[events.Check](string(events.CheckStatus))
 	application.RegisterEvent[events.Task](string(events.TaskPublished))
 	application.RegisterEvent[events.Lesson](string(events.LessonPublished))
-	application.RegisterEvent[events.Questions](string(events.QuestionsAsked))
+	application.RegisterEvent[events.Questions](string(events.QuestionsChanged))
 	application.RegisterEvent[events.LSP](string(events.LSPMessage))
 	application.RegisterEvent[events.Workspace](string(events.WorkspaceChanged))
 	application.RegisterEvent[events.Workspace](string(events.CurriculumProposed))

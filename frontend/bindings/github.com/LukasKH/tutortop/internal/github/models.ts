@@ -3,6 +3,9 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as events$0 from "../events/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as settings$0 from "../settings/models.js";
 
 /**
@@ -42,46 +45,11 @@ export interface RemoteWorkspace {
 }
 
 /**
- * SyncState describes a workspace's current GitHub sync state.
- */
-export enum SyncState {
-    /**
-     * The Go zero value for the underlying type of the enum.
-     */
-    $zero = "",
-
-    /**
-     * not linked to a GitHub repository
-     */
-    StateLocal = "local",
-
-    /**
-     * linked and up to date
-     */
-    StateSynced = "synced",
-
-    /**
-     * sync currently in progress
-     */
-    StateSyncing = "syncing",
-
-    /**
-     * diverged with conflicting edits; needs user choice
-     */
-    StateConflict = "conflict",
-
-    /**
-     * last sync failed (e.g. offline)
-     */
-    StateError = "error",
-};
-
-/**
  * WorkspaceStatus is one workspace's GitHub sync state for the UI.
  */
 export interface WorkspaceStatus {
     "workspaceId": string;
-    "state": SyncState;
+    "state": events$0.SyncState;
     "repoUrl"?: string;
     "lastSyncedAt"?: string;
     "error"?: string;

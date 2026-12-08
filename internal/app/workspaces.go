@@ -112,11 +112,12 @@ type WorkspaceSnapshot struct {
 	Tasks      []workspace.TaskStatus   `json:"tasks"`
 	Lessons    []workspace.LessonStatus `json:"lessons"`
 	Questions  *workspace.Questions     `json:"questions"`
-	Busy       map[string]bool          `json:"busy"` // thread -> its tutor or writer is working
+	Busy       map[string]events.Busy   `json:"busy"` // the threads whose tutor or writer is working, by name
 	// Checks are writers' latest sandbox checks of new tasks, by objective.
 	Checks map[string]events.SandboxCheck `json:"checks"`
-	// Seq is when Busy and Checks were read, in the sequence that numbers
-	// busy and check events: one with a higher Seq happened after.
+	// Seq is when Busy, Checks and Questions were read, in the sequence that
+	// numbers busy, check and question events: one with a higher Seq happened
+	// after.
 	Seq uint64 `json:"seq"`
 }
 
@@ -141,9 +142,40 @@ func (s *WorkspaceService) Workspace(wsID string) (WorkspaceSnapshot, error) {
 	st.Proposal, _ = w.Proposal()
 	st.Tasks, _ = w.TaskStatuses()
 	st.Lessons, _ = w.LessonStatuses()
-	st.Questions = w.PendingQuestions()
-	st.Busy, st.Checks, st.Seq = s.agents.State(wsID)
+	live := s.agents.State(w)
+	st.Busy, st.Checks, st.Questions, st.Seq = live.Busy, live.Checks, live.Questions, live.Seq
+	fillLists(&st)
 	return st, nil
+}
+
+// fillLists makes st's nil lists empty, so they reach the frontend as [], not
+// null: it reads a snapshot's lists without checking (lib/api.ts, Filled).
+func fillLists(st *WorkspaceSnapshot) {
+	st.Tasks = orEmpty(st.Tasks)
+	for i := range st.Tasks {
+		st.Tasks[i].Files = orEmpty(st.Tasks[i].Files)
+	}
+	st.Lessons = orEmpty(st.Lessons)
+	for _, c := range []*workspace.Curriculum{st.Curriculum, st.Proposal} {
+		if c == nil {
+			continue
+		}
+		c.Modules = orEmpty(c.Modules)
+		for i := range c.Modules {
+			c.Modules[i].Objectives = orEmpty(c.Modules[i].Objectives)
+		}
+	}
+	if st.Questions != nil {
+		st.Questions.Questions = orEmpty(st.Questions.Questions)
+	}
+}
+
+// orEmpty returns s, or an empty slice if s is nil.
+func orEmpty[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
 }
 
 func (s *WorkspaceService) ApproveProposal(wsID string) error {

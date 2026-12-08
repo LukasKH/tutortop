@@ -27,17 +27,6 @@ type BusyChecker interface {
 	IsBusy(wsID string) bool
 }
 
-// SyncState describes a workspace's current GitHub sync state.
-type SyncState string
-
-const (
-	StateLocal    SyncState = "local"    // not linked to a GitHub repository
-	StateSynced   SyncState = "synced"   // linked and up to date
-	StateSyncing  SyncState = "syncing"  // sync currently in progress
-	StateConflict SyncState = "conflict" // diverged with conflicting edits; needs user choice
-	StateError    SyncState = "error"    // last sync failed (e.g. offline)
-)
-
 // syncTrigger says who started a sync, which decides what happens when an
 // agent thread becomes busy before git touches the working tree.
 type syncTrigger int
@@ -58,12 +47,12 @@ type Account struct {
 
 // WorkspaceStatus is one workspace's GitHub sync state for the UI.
 type WorkspaceStatus struct {
-	WorkspaceID  string    `json:"workspaceId"`
-	State        SyncState `json:"state"`
-	RepoURL      string    `json:"repoUrl,omitempty"`
-	LastSyncedAt time.Time `json:"lastSyncedAt,omitzero"`
-	Error        string    `json:"error,omitempty"`
-	Conflicts    []string  `json:"conflicts"`
+	WorkspaceID  string           `json:"workspaceId"`
+	State        events.SyncState `json:"state"`
+	RepoURL      string           `json:"repoUrl,omitempty"`
+	LastSyncedAt time.Time        `json:"lastSyncedAt,omitzero"`
+	Error        string           `json:"error,omitempty"`
+	Conflicts    []string         `json:"conflicts"`
 }
 
 // Service serves GitHub sync to the frontend: signing in, linking and syncing
@@ -160,17 +149,17 @@ func (s *Service) WorkspaceStatus(wsID string) WorkspaceStatus {
 	}
 	w, err := s.sync.store.Open(wsID)
 	if err != nil {
-		return normalizeStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateLocal})
+		return normalizeStatus(WorkspaceStatus{WorkspaceID: wsID, State: events.StateLocal})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	origin := w.OriginURL(ctx)
 	if origin == "" {
-		return normalizeStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateLocal})
+		return normalizeStatus(WorkspaceStatus{WorkspaceID: wsID, State: events.StateLocal})
 	}
 	return normalizeStatus(WorkspaceStatus{
 		WorkspaceID: wsID,
-		State:       StateSynced,
+		State:       events.StateSynced,
 		RepoURL:     s.sync.api.repoHTMLURL(origin),
 	})
 }
@@ -208,7 +197,7 @@ func (s *Service) UnlinkWorkspace(ctx context.Context, wsID string) (WorkspaceSt
 	if err := w.RemoveOrigin(ctx); err != nil {
 		return WorkspaceStatus{}, err
 	}
-	return s.sync.setStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateLocal}), nil
+	return s.sync.setStatus(WorkspaceStatus{WorkspaceID: wsID, State: events.StateLocal}), nil
 }
 
 // SyncWorkspace syncs one workspace. In SyncAll mode it links unlinked
@@ -244,7 +233,7 @@ func (s *Service) ResolveConflict(ctx context.Context, wsID string, choice works
 	}
 	repoURL := repo.HTMLURL
 	prev, hadPrev := s.sync.cachedStatus(wsID)
-	s.sync.setStatus(WorkspaceStatus{WorkspaceID: wsID, State: StateSyncing, RepoURL: repoURL})
+	s.sync.setStatus(WorkspaceStatus{WorkspaceID: wsID, State: events.StateSyncing, RepoURL: repoURL})
 	res, err := w.ResolveConflict(ctx, rec.Token, choice, s.sync.idleCheck(wsID))
 	if res.Pulled {
 		// Refresh the UI for the merge on disk even if the push then failed.
@@ -258,7 +247,7 @@ func (s *Service) ResolveConflict(ctx context.Context, wsID string, choice works
 	}
 	return s.sync.setStatus(WorkspaceStatus{
 		WorkspaceID:  wsID,
-		State:        StateSynced,
+		State:        events.StateSynced,
 		RepoURL:      repoURL,
 		LastSyncedAt: time.Now(),
 	}), nil

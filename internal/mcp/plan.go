@@ -31,10 +31,9 @@ func (t *threadTools) askUser(_ context.Context, _ *mcpsdk.CallToolRequest, in a
 		return nil, nil, errors.New("ask 2-4 questions")
 	}
 	q := workspace.Questions{Thread: t.thread.String(), Intro: in.Intro, Questions: in.Questions}
-	if err := t.w.SetQuestions(&q); err != nil {
+	if err := t.ui.SetQuestions(t.w, &q); err != nil {
 		return nil, nil, err
 	}
-	events.Emit(events.QuestionsAsked, events.Questions{Workspace: t.w.ID, Questions: q})
 	return textResult("The learner can see the questions now. End your turn; the answers will arrive as the next message."), nil, nil
 }
 

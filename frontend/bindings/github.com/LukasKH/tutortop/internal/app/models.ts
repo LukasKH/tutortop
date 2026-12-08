@@ -70,9 +70,9 @@ export interface WorkspaceSnapshot {
     "questions": workspace$0.Questions | null;
 
     /**
-     * thread -> its tutor or writer is working
+     * the threads whose tutor or writer is working, by name
      */
-    "busy": { [_ in string]?: boolean } | null;
+    "busy": { [_ in string]?: events$0.Busy } | null;
 
     /**
      * Checks are writers' latest sandbox checks of new tasks, by objective.
@@ -80,8 +80,9 @@ export interface WorkspaceSnapshot {
     "checks": { [_ in string]?: events$0.SandboxCheck } | null;
 
     /**
-     * Seq is when Busy and Checks were read, in the sequence that numbers
-     * busy and check events: one with a higher Seq happened after.
+     * Seq is when Busy, Checks and Questions were read, in the sequence that
+     * numbers busy, check and question events: one with a higher Seq happened
+     * after.
      */
     "seq": number;
 }

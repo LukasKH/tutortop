@@ -11,6 +11,12 @@ import * as workspace$0 from "../workspace/models.js";
 export interface Busy {
     "workspace": string;
     "thread": string;
+    "kind": workspace$0.ThreadKind;
+
+    /**
+     * a writer's objective
+     */
+    "objective"?: string;
     "busy": boolean;
 
     /**
@@ -25,6 +31,13 @@ export interface Busy {
 export interface Chat {
     "workspace": string;
     "item": workspace$0.ChatItem;
+
+    /**
+     * Kind is the kind of the item's thread, and Objective a writer's
+     * objective, so the frontend needn't parse the thread's name.
+     */
+    "kind": workspace$0.ThreadKind;
+    "objective"?: string;
 }
 
 /**
@@ -89,11 +102,17 @@ export interface Lesson {
 }
 
 /**
- * Questions carries the tutor's questions for the learner.
+ * Questions carries the form a thread asks the learner, or nil once it's
+ * answered or dismissed.
  */
 export interface Questions {
     "workspace": string;
-    "questions": workspace$0.Questions;
+    "questions": workspace$0.Questions | null;
+
+    /**
+     * orders it among snapshots (app.WorkspaceSnapshot.Seq)
+     */
+    "seq": number;
 }
 
 /**
@@ -116,6 +135,11 @@ export interface SandboxCheck {
      * for a task, the chat that called set_toolchain for a toolchain.
      */
     "thread": string;
+
+    /**
+     * Objective is, for a task, the objective whose writer checks it.
+     */
+    "objective"?: string;
     "title": string;
     "running": boolean;
     "passed": boolean;
@@ -127,13 +151,48 @@ export interface SandboxCheck {
  */
 export interface Sync {
     "workspace"?: string;
-    "state"?: string;
+    "state"?: SyncState;
     "repoUrl"?: string;
     "lastSyncedAt"?: string;
     "error"?: string;
     "conflicts"?: string[] | null;
     "deleted"?: boolean;
 }
+
+/**
+ * SyncState is where a workspace's GitHub sync is.
+ */
+export enum SyncState {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    /**
+     * not linked to a GitHub repository
+     */
+    StateLocal = "local",
+
+    /**
+     * linked and up to date
+     */
+    StateSynced = "synced",
+
+    /**
+     * sync currently in progress
+     */
+    StateSyncing = "syncing",
+
+    /**
+     * diverged with conflicting edits; needs user choice
+     */
+    StateConflict = "conflict",
+
+    /**
+     * last sync failed (e.g. offline)
+     */
+    StateError = "error",
+};
 
 /**
  * Task announces a newly published task.
@@ -152,6 +211,12 @@ export interface Task {
 export interface Working {
     "workspace": string;
     "thread": string;
+    "kind": workspace$0.ThreadKind;
+
+    /**
+     * a writer's objective
+     */
+    "objective"?: string;
 
     /**
      * Thinking is the end of the agent's reasoning since its last message or

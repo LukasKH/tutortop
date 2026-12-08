@@ -21,7 +21,7 @@ declare module "@wailsio/runtime" {
             "curriculum:proposed": events$0.Workspace;
             "lesson:published": events$0.Lesson;
             "lsp:message": events$0.LSP;
-            "questions:asked": events$0.Questions;
+            "questions:changed": events$0.Questions;
             "sandbox:changed": events$0.Sandbox;
             "sync:changed": events$0.Sync;
             "task:published": events$0.Task;

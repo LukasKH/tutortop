@@ -232,7 +232,7 @@ func (tt *tools) goWorkspace(t *testing.T) *workspace.Workspace {
 
 // url is a thread's MCP endpoint.
 func (tt *tools) url(w *workspace.Workspace, thread workspace.Thread) string {
-	return tt.server.URL(w, thread, noChecks{})
+	return tt.server.URL(w, thread, quietUI{})
 }
 
 // caller calls a thread's tools, as mcptest.Caller does.
@@ -241,10 +241,14 @@ func (tt *tools) caller(t *testing.T, w *workspace.Workspace, thread workspace.T
 	return mcptest.Caller(t, tt.url(w, thread))
 }
 
-// noChecks shows sandbox checks nowhere.
-type noChecks struct{}
+// quietUI saves questions and shows nothing.
+type quietUI struct{}
 
-func (noChecks) StartCheck(string, events.SandboxCheck) mcp.FinishCheck { return func(bool) {} }
+func (quietUI) StartCheck(string, events.SandboxCheck) mcp.FinishCheck { return func(bool) {} }
+
+func (quietUI) SetQuestions(w *workspace.Workspace, q *workspace.Questions) error {
+	return w.SetQuestions(q)
+}
 
 // planned gives a workspace an approved curriculum with these objectives.
 func planned(t *testing.T, w *workspace.Workspace, objectives ...string) {

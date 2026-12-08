@@ -26,11 +26,11 @@ export type ItemDetails = ReturnType<typeof describeItem>;
  * task, preferring ones after the open task.
  */
 export function describeItem(ws: WorkspaceSnapshot, item: OpenItem | null) {
-  const tasks = ws.tasks ?? [];
+  const tasks = ws.tasks;
   const task = item?.kind === "task" ? (tasks.find((t) => t.id === item.id) ?? null) : null;
-  const lesson = item?.kind === "lesson" ? ((ws.lessons ?? []).find((l) => l.id === item.id) ?? null) : null;
+  const lesson = item?.kind === "lesson" ? (ws.lessons.find((l) => l.id === item.id) ?? null) : null;
   const objectiveId = item?.kind === "todo" ? item.objective : (lesson?.objective ?? task?.objective);
-  const module = (ws.curriculum?.modules ?? []).find((m) => (m.objectives ?? []).some((o) => o.id === objectiveId)) ?? null;
+  const module = (ws.curriculum?.modules ?? []).find((m) => m.objectives.some((o) => o.id === objectiveId)) ?? null;
   const objective = module?.objectives?.find((o) => o.id === objectiveId) ?? null;
   const after = task ? tasks.slice(tasks.indexOf(task) + 1) : tasks;
   return {
@@ -47,7 +47,7 @@ export function describeItem(ws: WorkspaceSnapshot, item: OpenItem | null) {
 
 /** What opens an objective's lesson: the lesson, else the page that has it written. */
 export function lessonOf(ws: WorkspaceSnapshot, objective: string): OpenItem {
-  const lesson = (ws.lessons ?? []).find((l) => l.objective === objective);
+  const lesson = ws.lessons.find((l) => l.objective === objective);
   return lesson ? { kind: "lesson", id: lesson.id } : { kind: "todo", objective, part: "lesson" };
 }
 
@@ -57,15 +57,15 @@ export function lessonOf(ws: WorkspaceSnapshot, objective: string): OpenItem {
  * that has one written.
  */
 export function exerciseOf(ws: WorkspaceSnapshot, objective: string): OpenItem {
-  const tasks = (ws.tasks ?? []).filter((t) => t.objective === objective);
+  const tasks = ws.tasks.filter((t) => t.objective === objective);
   const task = tasks.findLast((t) => !t.passed) ?? tasks.at(-1);
   return task ? { kind: "task", id: task.id } : { kind: "todo", objective, part: "exercise" };
 }
 
 /** A task, or first its objective's lesson if the learner hasn't finished it. */
 export function viaLesson(ws: WorkspaceSnapshot, taskId: string): OpenItem {
-  const objective = (ws.tasks ?? []).find((t) => t.id === taskId)?.objective;
-  const lesson = (ws.lessons ?? []).find((l) => l.objective === objective && !lessonDone(l));
+  const objective = ws.tasks.find((t) => t.id === taskId)?.objective;
+  const lesson = ws.lessons.find((l) => l.objective === objective && !lessonDone(l));
   return lesson ? { kind: "lesson", id: lesson.id } : { kind: "task", id: taskId };
 }
 
@@ -76,10 +76,10 @@ export function viaLesson(ws: WorkspaceSnapshot, taskId: string): OpenItem {
  * that has it written.
  */
 export function entryOf(ws: WorkspaceSnapshot, objective: string, current: OpenItem | null): OpenItem {
-  const lesson = (ws.lessons ?? []).find((l) => l.objective === objective);
+  const lesson = ws.lessons.find((l) => l.objective === objective);
   const passed = ws.progress.objectives?.[objective]?.status === ObjectiveStatus.ObjectivePassed;
   if (lesson && !passed && !lessonDone(lesson)) return { kind: "lesson", id: lesson.id };
-  const tasks = (ws.tasks ?? []).filter((t) => t.objective === objective);
+  const tasks = ws.tasks.filter((t) => t.objective === objective);
   if (current?.kind === "task" && tasks.some((t) => t.id === current.id)) return current;
   return tasks.length ? exerciseOf(ws, objective) : lessonOf(ws, objective);
 }
@@ -90,8 +90,8 @@ export function entryOf(ws: WorkspaceSnapshot, objective: string, current: OpenI
  * open while its objective is in the plan. Otherwise the default opens.
  */
 export function resolveOpen(ws: WorkspaceSnapshot, item: OpenItem | null): OpenItem | null {
-  const tasks = ws.tasks ?? [];
-  const lessons = ws.lessons ?? [];
+  const tasks = ws.tasks;
+  const lessons = ws.lessons;
   switch (item?.kind) {
     case "task":
       return tasks.some((t) => t.id === item.id) ? item : defaultItem(ws);
@@ -100,7 +100,7 @@ export function resolveOpen(ws: WorkspaceSnapshot, item: OpenItem | null): OpenI
     case "todo": {
       const written = item.part === "lesson" ? lessons.find((l) => l.objective === item.objective) : tasks.find((t) => t.objective === item.objective);
       if (written) return { kind: item.part === "lesson" ? "lesson" : "task", id: written.id };
-      const inPlan = (ws.curriculum?.modules ?? []).some((m) => (m.objectives ?? []).some((o) => o.id === item.objective));
+      const inPlan = (ws.curriculum?.modules ?? []).some((m) => m.objectives.some((o) => o.id === item.objective));
       return inPlan ? item : defaultItem(ws);
     }
     default:
@@ -108,21 +108,19 @@ export function resolveOpen(ws: WorkspaceSnapshot, item: OpenItem | null): OpenI
   }
 }
 
-/**
- * The item as one string: how it's remembered between sessions, and a React
- * key. A lesson's key is its chat thread; the format predates OpenItem, so
- * stored keys still read back.
- */
+/** The item as one string: how it's remembered between sessions, and a React key. */
 export function itemKey(item: OpenItem): string {
   if (item.kind === "todo") return `todo:${item.part}:${item.objective}`;
-  return item.kind === "lesson" ? lessonThread(item.id) : item.id;
+  return item.kind === "lesson" ? `lesson:${item.id}` : item.id;
 }
 
 export function parseItemKey(key: string | null): OpenItem | null {
   if (!key) return null;
   const todo = key.match(/^todo:(lesson|exercise):(.+)$/);
   if (todo) return { kind: "todo", part: todo[1] as Part, objective: todo[2] };
-  if (key.startsWith("lesson-")) return { kind: "lesson", id: key.slice("lesson-".length) };
+  // Earlier versions stored a lesson by its chat thread's name.
+  const lesson = key.match(/^lesson[:-](.+)$/);
+  if (lesson) return { kind: "lesson", id: lesson[1] };
   return { kind: "task", id: key };
 }
 
@@ -135,10 +133,10 @@ export const sameItem = (a: OpenItem | null, b: OpenItem | null) => (a && b ? it
  * exercise, or the last task.
  */
 function defaultItem(ws: WorkspaceSnapshot): OpenItem | null {
-  const tasks = ws.tasks ?? [];
-  const lessons = ws.lessons ?? [];
+  const tasks = ws.tasks;
+  const lessons = ws.lessons;
   const passed = (id: string) => ws.progress.objectives?.[id]?.status === ObjectiveStatus.ObjectivePassed || tasks.some((t) => t.objective === id && t.passed);
-  for (const o of (ws.curriculum?.modules ?? []).flatMap((m) => m.objectives ?? [])) {
+  for (const o of (ws.curriculum?.modules ?? []).flatMap((m) => m.objectives)) {
     if (passed(o.id)) continue;
     const lesson = lessons.find((l) => l.objective === o.id);
     const task = tasks.findLast((t) => t.objective === o.id && !t.passed);

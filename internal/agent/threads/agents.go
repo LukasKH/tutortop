@@ -46,7 +46,7 @@ type Agents struct {
 // a sandbox check, whose image build can take longer, pauses the watchdog.
 const writerIdleLimit = 10 * time.Minute
 
-var _ mcp.Checks = (*Agents)(nil)
+var _ mcp.UI = (*Agents)(nil)
 
 // NewAgents runs thread agents on the agent, model and effort in the
 // settings, opening their CLI sessions with cli. Each thread's tools are
@@ -101,13 +101,14 @@ func (ag *Agents) TrySend(w *workspace.Workspace, t workspace.Thread, m Message)
 	return ag.trySend(w, t, m, nil)
 }
 
-// The UI learns which threads are busy, and how writers' sandbox checks go,
-// from both snapshots (State) and events (setPending, StartCheck). All three
-// take the next number from ag.seq under ag.mu, so the numbers order them
-// exactly as they happened: the frontend keeps whichever is newer, and a
-// snapshot read before an event doesn't undo it.
+// The UI learns which threads are busy, how writers' sandbox checks go, and
+// the open questions from both snapshots (State) and events (setPending,
+// StartCheck, SetQuestions). All take the next number from ag.seq under
+// ag.mu, so the numbers order them exactly as they happened: the frontend
+// keeps whichever is newer, and a snapshot read before an event doesn't undo
+// it.
 
-// StartCheck tells the UI a sandbox check has started (mcp.Checks) and
+// StartCheck tells the UI a sandbox check has started (mcp.UI) and
 // returns a FinishCheck that reports it finished. A writer's check is kept on its
 // threadAgent so the objective's page shows it even after the learner looks
 // away, and goes when the writer does; a finish call from an ended writer is
@@ -154,26 +155,49 @@ func (ag *Agents) StartCheck(wsID string, c events.SandboxCheck) mcp.FinishCheck
 	}
 }
 
-// State returns what the workspace's agents are doing: which threads are
-// busy, and the writers' latest sandbox checks by objective. Its seq also
-// orders snapshots among themselves.
-func (ag *Agents) State(wsID string) (busy map[string]bool, checks map[string]events.SandboxCheck, seq uint64) {
-	busy, checks = map[string]bool{}, map[string]events.SandboxCheck{}
+// State is what a workspace's agents are doing, read at one point in the
+// sequence that numbers busy, check and question events.
+type State struct {
+	Busy      map[string]events.Busy         // the busy threads, by name
+	Checks    map[string]events.SandboxCheck // writers' latest sandbox checks, by objective
+	Questions *workspace.Questions           // the open form, or nil
+	Seq       uint64                         // also orders snapshots among themselves
+}
+
+// State returns what w's agents are doing.
+func (ag *Agents) State(w *workspace.Workspace) State {
+	st := State{Busy: map[string]events.Busy{}, Checks: map[string]events.SandboxCheck{}}
 	ag.mu.Lock()
 	defer ag.mu.Unlock()
 	ag.seq++
+	st.Seq = ag.seq
 	for _, ta := range ag.agents {
-		if ta.key.ws != wsID {
+		if ta.key.ws != w.ID {
 			continue
 		}
 		if ta.pending > 0 {
-			busy[ta.key.name] = true
+			st.Busy[ta.key.name] = busyEvent(ta, true, st.Seq)
 		}
 		if ta.check != nil {
-			checks[ta.thread.ID] = *ta.check
+			st.Checks[ta.thread.ID] = *ta.check
 		}
 	}
-	return busy, checks, ag.seq
+	st.Questions = w.PendingQuestions()
+	return st
+}
+
+// SetQuestions saves the form a thread asks the learner, or clears it (nil),
+// and shows it (mcp.UI). Holding ag.mu orders the write with State, so a
+// snapshot read before can't hide new questions, nor bring back answered ones.
+func (ag *Agents) SetQuestions(w *workspace.Workspace, q *workspace.Questions) error {
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	if err := w.SetQuestions(q); err != nil {
+		return err
+	}
+	ag.seq++
+	events.Emit(events.QuestionsChanged, events.Questions{Workspace: w.ID, Questions: q, Seq: ag.seq})
+	return nil
 }
 
 // IsBusy reports whether any tutor or writer thread is currently working in wsID.
@@ -337,7 +361,7 @@ func (ag *Agents) start(w *workspace.Workspace, t workspace.Thread, cfg agentCon
 		key:    threadKey{w.ID, t.String()},
 		thread: t,
 		cfg:    cfg,
-		tr:     newTranscript(w, t.String()),
+		tr:     newTranscript(w, t),
 		queue:  make(chan prompt, 32),
 		cancel: cancel,
 		ready:  make(chan struct{}),
@@ -532,13 +556,18 @@ func (ag *Agents) setPending(ta *threadAgent, n int) {
 		v, _ := ag.busyCount.LoadOrStore(ta.key.ws, &atomic.Int32{})
 		remaining := v.(*atomic.Int32).Add(delta)
 		ag.seq++
-		events.Emit(events.ThreadBusy, events.Busy{Workspace: ta.key.ws, Thread: ta.key.name, Busy: busy, Seq: ag.seq})
+		events.Emit(events.ThreadBusy, busyEvent(ta, busy, ag.seq))
 		if !busy && remaining <= 0 {
 			if fn := ag.onIdle.Load(); fn != nil {
 				go (*fn)(ta.key.ws)
 			}
 		}
 	}
+}
+
+// busyEvent is the thread:busy event for ta, numbered seq.
+func busyEvent(ta *threadAgent, busy bool, seq uint64) events.Busy {
+	return events.Busy{Workspace: ta.key.ws, Thread: ta.key.name, Kind: ta.thread.Kind, Objective: writerObjective(ta.thread), Busy: busy, Seq: seq}
 }
 
 // watchWriter ends a writer that shows no sign of life for ta.idle: no event

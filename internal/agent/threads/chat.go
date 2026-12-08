@@ -128,7 +128,7 @@ func (s *ChatService) AnswerQuestions(wsID string, answers map[string]string) er
 			fmt.Fprintf(&b, "- %s: %s\n", k, answers[k])
 		}
 	}
-	if err := w.SetQuestions(nil); err != nil {
+	if err := s.agents.SetQuestions(w, nil); err != nil {
 		return err
 	}
 	s.agents.SupersedeTurn(wsID, t)
@@ -142,7 +142,7 @@ func (s *ChatService) DismissQuestions(wsID string) error {
 	if err != nil {
 		return err
 	}
-	return w.SetQuestions(nil)
+	return s.agents.SetQuestions(w, nil)
 }
 
 // RequestHint records the hint (it counts against mastery) and asks the

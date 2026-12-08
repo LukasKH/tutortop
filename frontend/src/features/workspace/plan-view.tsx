@@ -89,7 +89,7 @@ export function PlanView({ ws, onClose, onAskTutor }: Props) {
             <CurriculumTitle>Curriculum</CurriculumTitle>
             <ModuleList>
               {modules.map((m) => {
-                const objs = m.objectives ?? [];
+                const objs = m.objectives;
                 return (
                   <ModuleItem
                     key={m.id}

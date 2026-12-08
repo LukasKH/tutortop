@@ -1,6 +1,7 @@
 // Package mcp serves the tools agents change the app's state through, one MCP
 // server per thread. It knows the workspaces and the sandbox, not the agents
-// that call it: a thread's agent hands it Checks to show its sandbox checks.
+// that call it: a thread's agent hands it a UI to show its sandbox checks and
+// questions.
 //
 // tools (tools.go) lists which kind of thread gets which tool. Each area's
 // tools live in their own file; docs/architecture.md ("MCP tools") has the
@@ -24,10 +25,15 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Checks shows the learner how a sandbox check is going. StartCheck reports
-// the check as running and returns a FinishCheck that reports it finished.
-type Checks interface {
+// UI shows the learner what a thread's tools start, in order with what its
+// agent does: the thread's agent implements it.
+type UI interface {
+	// StartCheck reports a sandbox check as running and returns a
+	// FinishCheck that reports it finished.
 	StartCheck(wsID string, c events.SandboxCheck) FinishCheck
+	// SetQuestions saves the form a thread asks the learner, or clears it
+	// (nil), and shows it.
+	SetQuestions(w *workspace.Workspace, q *workspace.Questions) error
 }
 
 // FinishCheck finishes a running sandbox check.
@@ -88,10 +94,10 @@ func Start(runner *sandbox.Runner, links *LinkChecker) (*Server, error) {
 }
 
 // URL returns the MCP endpoint for one thread, creating its server on first
-// use (or replacing a cached writer server whose generation is stale). checks
-// shows the thread's sandbox checks; it's the thread's agent, which needs this
-// URL to start.
-func (s *Server) URL(w *workspace.Workspace, thread workspace.Thread, checks Checks) string {
+// use (or replacing a cached writer server whose generation is stale). ui
+// shows the thread's sandbox checks and questions; it's the thread's agent,
+// which needs this URL to start.
+func (s *Server) URL(w *workspace.Workspace, thread workspace.Thread, ui UI) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var wantGen uint64
@@ -106,7 +112,7 @@ func (s *Server) URL(w *workspace.Workspace, thread workspace.Thread, checks Che
 		}
 		cur = tokenEntry{token: rand.Text(), gen: wantGen}
 		s.tokens[key] = cur
-		s.servers[cur.token] = s.newServer(w, thread, wantGen, checks)
+		s.servers[cur.token] = s.newServer(w, thread, wantGen, ui)
 	}
 	return s.baseURL + "/mcp/" + cur.token
 }
@@ -139,8 +145,8 @@ func (s *Server) ForgetWriters(wsID string) {
 }
 
 // newServer builds one thread's server with the tools of its kind.
-func (s *Server) newServer(w *workspace.Workspace, thread workspace.Thread, writerGen uint64, checks Checks) *mcpsdk.Server {
-	t := &threadTools{w: w, thread: thread, writerGen: writerGen, checks: checks, runner: s.runner, links: s.links}
+func (s *Server) newServer(w *workspace.Workspace, thread workspace.Thread, writerGen uint64, ui UI) *mcpsdk.Server {
+	t := &threadTools{w: w, thread: thread, writerGen: writerGen, ui: ui, runner: s.runner, links: s.links}
 	srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: Name, Version: "0.2.14"}, nil) // x-release-please-version
 	for _, tool := range toolsFor(thread.Kind) {
 		tool.add(srv, t)
@@ -160,7 +166,7 @@ type threadTools struct {
 	w         *workspace.Workspace
 	thread    workspace.Thread
 	writerGen uint64 // captured when a writer's MCP server is created; 0 for chats
-	checks    Checks // show the thread's sandbox checks
+	ui        UI     // shows the thread's sandbox checks and questions
 	runner    *sandbox.Runner
 	links     *LinkChecker
 }

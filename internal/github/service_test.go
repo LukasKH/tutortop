@@ -430,7 +430,7 @@ func TestMultiDeviceSyncAndUnionMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LinkWorkspace: %v", err)
 	}
-	if st.State != StateSynced {
+	if st.State != events.StateSynced {
 		t.Fatalf("State after LinkWorkspace = %q, want synced", st.State)
 	}
 
@@ -466,10 +466,10 @@ func TestMultiDeviceSyncAndUnionMerge(t *testing.T) {
 	if _, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil {
 		t.Fatalf("PC A sync: %v", err)
 	}
-	if stB, err := svcB.SyncWorkspace(ctx, wB.ID); err != nil || stB.State != StateSynced {
+	if stB, err := svcB.SyncWorkspace(ctx, wB.ID); err != nil || stB.State != events.StateSynced {
 		t.Fatalf("PC B union merge sync = %+v, %v; want clean synced", stB, err)
 	}
-	if stA, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil || stA.State != StateSynced {
+	if stA, err := svcA.SyncWorkspace(ctx, wA.ID); err != nil || stA.State != events.StateSynced {
 		t.Fatalf("PC A pull = %+v, %v; want synced", stA, err)
 	}
 
@@ -530,7 +530,7 @@ func TestConflictDetectionAndResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	requireBusyMidFetchDefers(t, svcB, busyB, wB, StateSynced, func() error {
+	requireBusyMidFetchDefers(t, svcB, busyB, wB, events.StateSynced, func() error {
 		_, err := svcB.SyncWorkspace(ctx, wB.ID)
 		return err
 	})
@@ -539,7 +539,7 @@ func TestConflictDetectionAndResolution(t *testing.T) {
 	if !errors.Is(err, workspace.ErrConflict) {
 		t.Fatalf("SyncWorkspace err = %v, want ErrConflict", err)
 	}
-	if st.State != StateConflict {
+	if st.State != events.StateConflict {
 		t.Fatalf("State = %q, want conflict", st.State)
 	}
 	if len(st.Conflicts) == 0 || st.Conflicts[0] != "NOTES.md" {
@@ -549,13 +549,13 @@ func TestConflictDetectionAndResolution(t *testing.T) {
 		t.Errorf("NOTES.md contains conflict markers: %q", got)
 	}
 
-	requireBusyMidFetchDefers(t, svcB, busyB, wB, StateConflict, func() error {
+	requireBusyMidFetchDefers(t, svcB, busyB, wB, events.StateConflict, func() error {
 		_, err := svcB.ResolveConflict(ctx, wB.ID, workspace.ConflictKeepLocal)
 		return err
 	})
 
 	st, err = svcB.ResolveConflict(ctx, wB.ID, workspace.ConflictKeepLocal)
-	if err != nil || st.State != StateSynced {
+	if err != nil || st.State != events.StateSynced {
 		t.Fatalf("ResolveConflict(keep local) = %+v, %v", st, err)
 	}
 	// Non-conflicting MISSION.md and union-merged attempts from PC A must survive!
@@ -608,7 +608,7 @@ func TestSyncAllAutoLinksAutoClonesAndRespectsLocalDelete(t *testing.T) {
 	if err := svcA.SyncAll(ctx); err != nil {
 		t.Fatalf("PC A SyncAll: %v", err)
 	}
-	if st := svcA.WorkspaceStatus(wA.ID); st.State != StateSynced {
+	if st := svcA.WorkspaceStatus(wA.ID); st.State != events.StateSynced {
 		t.Fatalf("PC A status after SyncAll = %+v, want synced", st)
 	}
 
@@ -657,7 +657,7 @@ func TestBusyWorkspaceDeferredUntilIdle(t *testing.T) {
 	if err := svc.SyncAll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if st := svc.WorkspaceStatus(w.ID); st.State != StateLocal {
+	if st := svc.WorkspaceStatus(w.ID); st.State != events.StateLocal {
 		t.Fatalf("busy workspace state = %q, want local (skipped)", st.State)
 	}
 
@@ -669,7 +669,7 @@ func TestBusyWorkspaceDeferredUntilIdle(t *testing.T) {
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if svc.WorkspaceStatus(w.ID).State == StateSynced {
+		if svc.WorkspaceStatus(w.ID).State == events.StateSynced {
 			return
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -760,7 +760,7 @@ func TestIneligibleOriginNeverReceivesPushes(t *testing.T) {
 			if _, err := w.SaveNotes("private notes"); err != nil {
 				t.Fatal(err)
 			}
-			if st, err := svc.SyncWorkspace(ctx, w.ID); err == nil || st.State != StateError {
+			if st, err := svc.SyncWorkspace(ctx, w.ID); err == nil || st.State != events.StateError {
 				t.Errorf("SyncWorkspace = %+v, %v; want an error", st, err)
 			}
 			if _, err := svc.ResolveConflict(ctx, w.ID, workspace.ConflictKeepLocal); err == nil {
@@ -824,7 +824,7 @@ func TestLinkWorkspaceBlocksURLRewrite(t *testing.T) {
 		t.Fatalf("git config pushInsteadOf: %s (%v)", out, err)
 	}
 
-	if st, err := svc.LinkWorkspace(context.Background(), w.ID); err == nil || st.State != StateError {
+	if st, err := svc.LinkWorkspace(context.Background(), w.ID); err == nil || st.State != events.StateError {
 		t.Fatalf("LinkWorkspace under pushInsteadOf = %+v, %v; want error", st, err)
 	}
 	if refs := bareRefs(t, hijackDir); refs != "" {
@@ -833,14 +833,14 @@ func TestLinkWorkspaceBlocksURLRewrite(t *testing.T) {
 }
 
 func TestZeroLastSyncedAtOmittedFromJSON(t *testing.T) {
-	stBytes, err := json.Marshal(WorkspaceStatus{WorkspaceID: "learn-go", State: StateSynced, Conflicts: []string{}})
+	stBytes, err := json.Marshal(WorkspaceStatus{WorkspaceID: "learn-go", State: events.StateSynced, Conflicts: []string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(stBytes), "lastSyncedAt") {
 		t.Errorf("zero WorkspaceStatus.LastSyncedAt should be omitted from JSON, got: %s", stBytes)
 	}
-	evBytes, err := json.Marshal(events.Sync{Workspace: "learn-go", State: string(StateSynced)})
+	evBytes, err := json.Marshal(events.Sync{Workspace: "learn-go", State: events.StateSynced})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -970,7 +970,7 @@ func TestSyncIfIdleBackfillsMissingUserBeforeAutoLink(t *testing.T) {
 
 	svc.sync.syncIfIdle(context.Background(), w.ID)
 
-	if st := svc.WorkspaceStatus(w.ID); st.State != StateSynced {
+	if st := svc.WorkspaceStatus(w.ID); st.State != events.StateSynced {
 		t.Fatalf("WorkspaceStatus after syncIfIdle = %+v, want synced", st)
 	}
 	acct, err := svc.Account()
@@ -982,7 +982,7 @@ func TestSyncIfIdleBackfillsMissingUserBeforeAutoLink(t *testing.T) {
 // requireBusyMidFetchDefers runs a manual sync during which a tutor starts
 // after the up-front busy check, and checks it stops before merging: ErrBusy,
 // the status shown before, and the learner's documents untouched.
-func requireBusyMidFetchDefers(t *testing.T, svc *Service, busy *fakeBusy, w *workspace.Workspace, want SyncState, sync func() error) {
+func requireBusyMidFetchDefers(t *testing.T, svc *Service, busy *fakeBusy, w *workspace.Workspace, want events.SyncState, sync func() error) {
 	t.Helper()
 	docs := func() string { return w.ReadDoc("NOTES.md") + "\x00" + w.ReadDoc("MISSION.md") }
 	before := docs()

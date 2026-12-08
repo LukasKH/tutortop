@@ -22,7 +22,7 @@ const (
 	CheckStatus        Name[Check]        = "check:status"
 	TaskPublished      Name[Task]         = "task:published"
 	LessonPublished    Name[Lesson]       = "lesson:published"
-	QuestionsAsked     Name[Questions]    = "questions:asked"
+	QuestionsChanged   Name[Questions]    = "questions:changed"
 	LSPMessage         Name[LSP]          = "lsp:message"
 	WorkspaceChanged   Name[Workspace]    = "workspace:changed" // the frontend reloads the workspace
 	CurriculumProposed Name[Workspace]    = "curriculum:proposed"
@@ -70,7 +70,7 @@ type Sandbox struct{}
 // change when Workspace is empty.
 type Sync struct {
 	Workspace    string    `json:"workspace,omitempty"`
-	State        string    `json:"state,omitempty"`
+	State        SyncState `json:"state,omitempty"`
 	RepoURL      string    `json:"repoUrl,omitempty"`
 	LastSyncedAt time.Time `json:"lastSyncedAt,omitzero"`
 	Error        string    `json:"error,omitempty"`
@@ -78,18 +78,35 @@ type Sync struct {
 	Deleted      bool      `json:"deleted,omitempty"`
 }
 
+// SyncState is where a workspace's GitHub sync is.
+type SyncState string
+
+const (
+	StateLocal    SyncState = "local"    // not linked to a GitHub repository
+	StateSynced   SyncState = "synced"   // linked and up to date
+	StateSyncing  SyncState = "syncing"  // sync currently in progress
+	StateConflict SyncState = "conflict" // diverged with conflicting edits; needs user choice
+	StateError    SyncState = "error"    // last sync failed (e.g. offline)
+)
+
 // Chat is a new or updated chat message.
 type Chat struct {
 	Workspace string             `json:"workspace"`
 	Item      workspace.ChatItem `json:"item"`
+	// Kind is the kind of the item's thread, and Objective a writer's
+	// objective, so the frontend needn't parse the thread's name.
+	Kind      workspace.ThreadKind `json:"kind"`
+	Objective string               `json:"objective,omitempty"`
 }
 
 // Busy tells when a thread's tutor or writer starts or stops working.
 type Busy struct {
-	Workspace string `json:"workspace"`
-	Thread    string `json:"thread"`
-	Busy      bool   `json:"busy"`
-	Seq       uint64 `json:"seq"` // orders it among snapshots (app.WorkspaceSnapshot.Seq)
+	Workspace string               `json:"workspace"`
+	Thread    string               `json:"thread"`
+	Kind      workspace.ThreadKind `json:"kind"`
+	Objective string               `json:"objective,omitempty"` // a writer's objective
+	Busy      bool                 `json:"busy"`
+	Seq       uint64               `json:"seq"` // orders it among snapshots (app.WorkspaceSnapshot.Seq)
 }
 
 // Working is what a thread's agent is doing between its messages and tool
@@ -97,8 +114,10 @@ type Busy struct {
 // never saved, and sent again empty once a message or tool call takes over,
 // or the turn ends.
 type Working struct {
-	Workspace string `json:"workspace"`
-	Thread    string `json:"thread"`
+	Workspace string               `json:"workspace"`
+	Thread    string               `json:"thread"`
+	Kind      workspace.ThreadKind `json:"kind"`
+	Objective string               `json:"objective,omitempty"` // a writer's objective
 	// Thinking is the end of the agent's reasoning since its last message or
 	// tool call, as far as its CLI shows it.
 	Thinking string `json:"thinking"`
@@ -122,10 +141,12 @@ type SandboxCheck struct {
 	Kind CheckKind `json:"kind"`
 	// Thread is the thread whose agent waits for it: an objective's writer
 	// for a task, the chat that called set_toolchain for a toolchain.
-	Thread  string `json:"thread"`
-	Title   string `json:"title"`
-	Running bool   `json:"running"`
-	Passed  bool   `json:"passed"`
+	Thread string `json:"thread"`
+	// Objective is, for a task, the objective whose writer checks it.
+	Objective string `json:"objective,omitempty"`
+	Title     string `json:"title"`
+	Running   bool   `json:"running"`
+	Passed    bool   `json:"passed"`
 }
 
 // CheckKind is what a SandboxCheck checks.
@@ -148,10 +169,12 @@ type Lesson struct {
 	Lesson    workspace.LessonInfo `json:"lesson"`
 }
 
-// Questions carries the tutor's questions for the learner.
+// Questions carries the form a thread asks the learner, or nil once it's
+// answered or dismissed.
 type Questions struct {
-	Workspace string              `json:"workspace"`
-	Questions workspace.Questions `json:"questions"`
+	Workspace string               `json:"workspace"`
+	Questions *workspace.Questions `json:"questions"`
+	Seq       uint64               `json:"seq"` // orders it among snapshots (app.WorkspaceSnapshot.Seq)
 }
 
 // LSP carries one message from a language server to the editor, or tells it

@@ -19,7 +19,7 @@ type Props = {
 
 /** The tutor's ask_user form: suggested options plus a free answer for every question. */
 export function QuestionsForm({ form, layout, onAnswer, onDismiss }: Props) {
-  const questions = form.questions ?? [];
+  const questions = form.questions;
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [other, setOther] = useState<Record<string, string>>({});
   const { pending, error, run } = usePending();

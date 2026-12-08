@@ -5,11 +5,15 @@ import { lesson, task, workspace } from "@/features/workspace/fixtures";
 describe("stored keys", () => {
   test.each<[string, OpenItem]>([
     ["0001-reverse", { kind: "task", id: "0001-reverse" }],
-    ["lesson-0001-errors", { kind: "lesson", id: "0001-errors" }],
+    ["lesson:0001-errors", { kind: "lesson", id: "0001-errors" }],
     ["todo:exercise:a", { kind: "todo", part: "exercise", objective: "a" }],
-  ])("%s reads back as it was stored before OpenItem", (key, item) => {
+  ])("%s reads back as it was stored", (key, item) => {
     expect(parseItemKey(key)).toEqual(item);
     expect(itemKey(item)).toBe(key);
+  });
+
+  test("a lesson stored by its chat thread's name, as earlier versions did, still reads back", () => {
+    expect(parseItemKey("lesson-0001-errors")).toEqual({ kind: "lesson", id: "0001-errors" });
   });
 });
 
