@@ -330,6 +330,24 @@ func TestIdleTutorsCloseWhenAnotherStarts(t *testing.T) {
 	}
 }
 
+// A stop that lands after the turn finished on its own, as the queue drains,
+// doesn't drop the learner's next message.
+func TestStopAfterTurnEndsKeepsNextMessage(t *testing.T) {
+	ag, fake, w := newHeldAgents(t)
+	// onDone runs after the turn's reply is in, but before the thread shows idle.
+	stopLate := func() { ag.stop(w.ID, "plan") }
+	if err := ag.trySend(w, workspace.PlanThread, Message{Role: workspace.RoleUser, Shown: "explain", Agent: "explain"}, stopLate); err != nil {
+		t.Fatal(err)
+	}
+	fake.next(t).end(nil)
+	eventually(t, "idle", func() bool { b, _, _ := ag.State(w.ID); return !b["plan"] })
+
+	queue(t, ag, w, workspace.PlanThread, "and now?")
+	if turn := fake.next(t); turn.text != "and now?" {
+		t.Fatalf("next turn = %q", turn.text)
+	}
+}
+
 // Stop cuts the turn short; the notice comes after what was said so far.
 func TestStopPostsNoticeAfterReply(t *testing.T) {
 	ag, fake, w := newHeldAgents(t)

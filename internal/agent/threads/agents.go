@@ -314,8 +314,10 @@ func (ag *Agents) stop(wsID, thread string) {
 		ag.mu.Unlock()
 		return
 	}
-	ag.mu.Unlock()
+	// Set under ag.mu, so finishTurn clears it if the turn ends on its own
+	// and leaves the thread idle before Cancel reaches it.
 	ta.stopped.Store(true)
+	ag.mu.Unlock()
 	ta.cli.Cancel()
 }
 
@@ -507,6 +509,11 @@ func (ag *Agents) finishTurn(ta *threadAgent, state cliState) bool {
 		if ag.agents[ta.key] == ta {
 			delete(ag.agents, ta.key)
 		}
+	}
+	if n == 0 {
+		// A stop that came after the last turn finished has nothing left to
+		// stop; kept, it would drop the learner's next message.
+		ta.stopped.Store(false)
 	}
 	ag.setPending(ta, n)
 	return ended
