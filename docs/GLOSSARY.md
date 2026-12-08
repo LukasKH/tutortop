@@ -6,7 +6,7 @@ The words the code uses, what each means, and where it lives. Go identifiers are
 
 - **Workspace**: one topic the learner studies, kept as plain files and a git repo in `~/Tutortop/<id>`, with app-managed files (hidden tests, quiz answers) under `.tutortop/private/`. Go: `workspace.Workspace`, opened through `workspace.Store`.
 - **Snapshot**: everything the workspace screen shows, read at one moment. Go: `app.WorkspaceSnapshot`, returned by `WorkspaceService.Workspace`; its `Seq` orders it among the `thread:busy` and `check:status` events. The frontend keeps it current between refetches as `LiveWorkspace` (`workspace-state.ts`), the snapshot plus what events changed since; `useWorkspace` returns that plus its calls (`UseWorkspaceResult`).
-- **Agent**: the learner's own coding-agent CLI (Claude Code, Codex, Antigravity), which Tutortop drives. Go: `agent.Provider` for each kind; the workspace remembers which one it last used in `Meta.Provider`. Every thread, tutor or writer, runs on the agent, model and effort chosen in the tutor picker (TS: `TutorPicker`), opened from the tutor's label or Settings (`settings.Prefs`: its `Provider` and `Models`, together a thread's `agentConfig`; `Provider` is the `agent` key in `settings.yaml`), and its instructions start with the rules in `agent/threads/prompts/shared.md`.
+- **Agent**: the learner's own coding-agent CLI (Claude Code, Codex, Antigravity), which Tutortop drives. Go: `agent.Provider` for each kind, named by an `agent.ProviderID`; each machine remembers which one a workspace last used in its gitignored `.tutortop/local.json` (`localState.Provider`). Every thread, tutor or writer, runs on the agent, model and effort chosen in the tutor picker (TS: `TutorPicker`), opened from the tutor's label or Settings (`settings.Prefs`: its `Provider` and `Models`, together a thread's `agentConfig`; `Provider` is the `agent` key in `settings.yaml`), and its instructions start with the rules in `agent/threads/prompts/shared.md`.
 - **Thread**: one conversation with the agent in a workspace, named by a string that is also its chat's file name. Go: `workspace.Thread` with a `ThreadKind`; TS: `PLAN_THREAD`, `lessonThread`, `writerThread` (`lib/workspace.ts`). The kinds:
   - **plan** (`PlanKind`, `"plan"`): the interview, the mission and the curriculum.
   - **task** (`TaskKind`, the task id): help with one task.
@@ -20,6 +20,17 @@ The words the code uses, what each means, and where it lives. Go identifiers are
 - **Turn**: one message to the agent and everything it does until it answers. Go: one `agent.Session.Prompt` call. A thread is **busy** while it has turns queued or running (`thread:busy`).
 - **Tutor**: the agent answering in a chat (plan, task or lesson thread), as opposed to a writer. Its role is `agent/threads/prompts/plan.md`, `task.md` or `lesson.md`, after the shared rules. TS: `tutorBusy` means some chat's tutor is working.
 - **Writer**: the agent in a writer thread. It publishes its objective's lesson and task with `create_lesson` and `create_task`, then ends. Go: `threads.Writers` (`internal/agent/threads/writers.go`), `prompts/writer.md`; the app keeps the next `readyAhead` objectives written, and `WorkspaceService.WriteObjectiveNow` writes one the learner opens ahead.
+
+### Type suffixes
+
+The workspace's main types come in up to four shapes, named by suffix:
+
+| Suffix | Is | Examples |
+| --- | --- | --- |
+| `Spec` | what an agent submits through an MCP tool | `TaskSpec`, `LessonSpec`, `ToolchainSpec` |
+| `Info` | what is stored on disk | `TaskInfo` (`task.yaml`), `LessonInfo` |
+| `Status` | `Info` plus derived progress | `TaskStatus`, `LessonStatus` |
+| `Detail` | everything one screen loads | `TaskDetail`, `LessonDetail` |
 
 ## The plan
 
@@ -54,5 +65,15 @@ The words the code uses, what each means, and where it lives. Go identifiers are
 ## Between the parts
 
 - **MCP tool**: a function the agent calls to change the app's state, served by Tutortop's MCP server. Go: `mcp.Server` serves them; `tools` in `internal/mcp/tools.go` lists each with the line its calls show as in the chat (or `hidden`) and the thread kinds that get it, and each thread's instructions list its tools from it (`{{tools}}`, `mcp.ToolNames`); `threadTools` handles one thread's calls.
-- **Service**: one area of the backend the frontend calls, registered with Wails in `main.go`: `WorkspaceService`, `TaskService` and `LessonService` (`internal/app`), `ChatService` (`threads.ChatService`), `SettingsService` (`settings.Service`), `EditorService` (`editor.Service`), `CopilotService` (`copilot.Service`) and `GitHubService` (`github.Service`). Each exported method is a call; TS: imported from `lib/api.ts` under the names given here.
+- **Service**: one area of the backend the frontend calls, registered with Wails in `main.go`: `WorkspaceService`, `TaskService` and `LessonService` (`internal/app`), `ChatService` (`threads.ChatService`), `SettingsService` (`settings.Service`), `EditorService` (`editor.Service`), `CopilotService` (`copilot.Service`), `GitHubService` (`github.Service`) and `UpdateService` (`update.Service`). Each exported method is a call; TS: imported from `lib/api.ts` under the names given here.
 - **Event**: a message Go pushes to the frontend when something happens it didn't ask about. Go: `events.Name[Data]` constants in `internal/events`, sent with `events.Emit`; TS: `AppEvents`, heard with `useEvent`.
+
+## Sync
+
+Optional GitHub sync, off until the learner turns it on in Settings. Go: `internal/github`.
+
+- **Sync mode**: which workspaces sync: none (`SyncOff`, the default), the ones the learner links (`SyncSelected`), or all, linking new ones and downloading the rest (`SyncAll`). Go: `settings.SyncMode`.
+- **Linked**: a workspace with a private `tutortop-<id>` repository on GitHub as its `origin`. **Local** means not linked. Go: `StateLocal`.
+- **Synced**: linked and up to date with GitHub (`StateSynced`); while a sync runs, **syncing** (`StateSyncing`); after a failure such as being offline, **error** (`StateError`). Go: `github.SyncState` in a `WorkspaceStatus`.
+- **Conflict**: two machines changed the same thing, so the learner keeps this computer's changes or takes GitHub's. Go: `StateConflict`, `GitHubService.ResolveConflict`.
+- **Milestone**: a commit, such as a published lesson or a pass, which syncs a few seconds later. Other edits sync after a pause. Go: `ChangeCommitted` and `ChangeEdited` from `Store.OnChange`.
