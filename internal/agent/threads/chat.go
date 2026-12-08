@@ -147,7 +147,10 @@ func (s *ChatService) RequestHint(wsID, taskID string, level int) error {
 	if err != nil {
 		return err
 	}
-	_ = w.RecordAttempt(workspace.Attempt{TaskID: taskID, Kind: workspace.AttemptHint, HintLevel: level})
+	// A hint counts against mastery, so it isn't given unless it's recorded.
+	if err := w.RecordAttempt(workspace.Attempt{TaskID: taskID, Kind: workspace.AttemptHint, HintLevel: level}); err != nil {
+		return fmt.Errorf("recording the hint: %w", err)
+	}
 	names := []string{"", "a nudge", "a pointer", "a snippet", "the solution walkthrough"}
 	msg := fmt.Sprintf("Hint level %d (%s), please.", level, names[level])
 	t := workspace.TaskThread(taskID)

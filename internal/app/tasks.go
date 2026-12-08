@@ -77,7 +77,10 @@ func (s *TaskService) RunTests(wsID, taskID string, files sandbox.Files, submit 
 	}
 	p, t := res.Counts()
 	firstPass := submit && res.Status == sandbox.StatusPassed && !w.TaskPassed(taskID)
-	_ = w.RecordAttempt(workspace.Attempt{TaskID: taskID, Kind: kind, Status: res.Status, Passed: p, Total: t})
+	// Unrecorded, a pass isn't progress, so it isn't announced either.
+	if err := w.RecordAttempt(workspace.Attempt{TaskID: taskID, Kind: kind, Status: res.Status, Passed: p, Total: t}); err != nil {
+		return res, fmt.Errorf("recording the result: %w", err)
+	}
 	events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: wsID})
 	if firstPass {
 		s.announcePass(w, taskID, p, t)

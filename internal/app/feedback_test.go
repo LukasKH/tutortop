@@ -395,13 +395,18 @@ func addObjective(t *testing.T, w *workspace.Workspace) (taskID, lessonID string
 		},
 		Starter:     sandbox.Files{"sum.go": "package task\n\nfunc Sum(a, b int) int { return 0 }\n"},
 		Reference:   sandbox.Files{"sum.go": "package task\n\nfunc Sum(a, b int) int { return a + b }\n"},
-		Tests:       sandbox.Files{"sum_test.go": "package task\n"},
-		HiddenTests: sandbox.Files{"sum_hidden_test.go": "package task\n"},
+		Tests:       sandbox.Files{"sum_test.go": sumTest("TestSum")},
+		HiddenTests: sandbox.Files{"sum_hidden_test.go": sumTest("TestSumHidden")},
 	}, "go", sandbox.TestNames{Visible: []string{"TestSum"}, Hidden: []string{"TestSumHidden"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return task.ID, lesson.ID
+}
+
+// sumTest is a Go test file with one test of addObjective's Sum, named name.
+func sumTest(name string) string {
+	return "package task\n\nimport \"testing\"\n\nfunc " + name + "(t *testing.T) {\n\tif Sum(1, 2) != 3 {\n\t\tt.Fatal(\"Sum(1, 2) != 3\")\n\t}\n}\n"
 }
 
 // wantInOrder fails unless text holds each of want, in order.
