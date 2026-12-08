@@ -234,7 +234,7 @@ func keepAlive(ctx context.Context, req *mcpsdk.CallToolRequest, message string)
 	if token == nil {
 		return func() {}
 	}
-	stop := make(chan struct{})
+	beatCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -242,13 +242,11 @@ func keepAlive(ctx context.Context, req *mcpsdk.CallToolRequest, message string)
 		defer tick.Stop()
 		for n := 1.0; ; n++ {
 			select {
-			case <-stop:
-				return
-			case <-ctx.Done():
+			case <-beatCtx.Done():
 				return
 			case <-tick.C:
 				// Best-effort heartbeat; the tool call itself reports real errors.
-				_ = req.Session.NotifyProgress(ctx, &mcpsdk.ProgressNotificationParams{
+				_ = req.Session.NotifyProgress(beatCtx, &mcpsdk.ProgressNotificationParams{
 					ProgressToken: token,
 					Progress:      n,
 					Message:       message,
@@ -257,7 +255,7 @@ func keepAlive(ctx context.Context, req *mcpsdk.CallToolRequest, message string)
 		}
 	}()
 	return func() {
-		close(stop)
+		cancel()
 		<-done
 	}
 }
