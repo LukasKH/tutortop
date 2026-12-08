@@ -53,7 +53,10 @@ func startCodex(ctx context.Context, opts Options, onEvent func(Event)) (Session
 	s := &codexSession{policy: newPolicy(opts), effort: opts.Effort, onEvent: onEvent, filePaths: map[string][]string{}}
 	var err error
 	s.process, s.rpc, err = startCodexServer(ctx, opts.Binary, opts.Cwd, s.notify, s.request,
-		"-c", `default_permissions="tutortop"`, "-c", permissions)
+		"-c", `default_permissions="tutortop"`, "-c", permissions,
+		// The learner's ChatGPT apps and Codex plugins bring MCP tools of
+		// their own (Options.MCPName must be the only server).
+		"-c", "features.apps=false", "-c", "features.plugins=false")
 	if err != nil {
 		return nil, err
 	}
@@ -66,6 +69,25 @@ func startCodex(ctx context.Context, opts Options, onEvent func(Event)) (Session
 		return nil, s.abort(fmt.Errorf("not signed in to Codex: run `%s login` in a terminal, then try again", opts.Binary))
 	}
 
+	config := map[string]any{
+		"mcp_servers." + opts.MCPName: map[string]any{
+			"url":              opts.MCPURL,
+			"tool_timeout_sec": 1800,
+		},
+	}
+	// Codex also loads the MCP servers in the learner's own config, and calls
+	// their read-only tools without asking, so request() can't refuse them.
+	// Unlike Claude (--strict-mcp-config) it has no flag to skip them, so
+	// each is turned off by name.
+	others, err := codexMCPServers(ctx, s.rpc, opts.Cwd)
+	if err != nil {
+		return nil, s.abort(fmt.Errorf("reading Codex's MCP servers, to turn off all but Tutortop's: %w", err))
+	}
+	for _, name := range others {
+		if name != opts.MCPName {
+			config["mcp_servers."+name+".enabled"] = false
+		}
+	}
 	params := map[string]any{
 		"cwd": opts.Cwd,
 		// "untrusted" makes Codex ask before running commands or writing
@@ -73,12 +95,7 @@ func startCodex(ctx context.Context, opts Options, onEvent func(Event)) (Session
 		// filesystem limits come from the permission profile above.
 		"approvalPolicy":        "untrusted",
 		"developerInstructions": opts.Instructions,
-		"config": map[string]any{
-			"mcp_servers." + opts.MCPName: map[string]any{
-				"url":              opts.MCPURL,
-				"tool_timeout_sec": 1800,
-			},
-		},
+		"config":                config,
 	}
 	if opts.Model != "" {
 		params["model"] = opts.Model
@@ -361,6 +378,21 @@ func startCodexServer(ctx context.Context, binary, cwd string,
 	}
 	_ = rpc.Notify("initialized", nil)
 	return proc, rpc, nil
+}
+
+// codexMCPServers names the MCP servers Codex's config gives a thread in
+// cwd: the learner's own config, and the workspace's if they trust it.
+func codexMCPServers(ctx context.Context, rpc *rpcConn, cwd string) ([]string, error) {
+	type configResult struct {
+		Config struct {
+			MCPServers map[string]json.RawMessage `json:"mcp_servers"`
+		} `json:"config"`
+	}
+	res, err := setupCall[configResult](ctx, rpc, "config/read", map[string]any{"cwd": cwd})
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(res.Config.MCPServers)), nil
 }
 
 // setupCall is a call made while starting up, with its own deadline so a

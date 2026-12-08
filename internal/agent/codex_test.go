@@ -18,8 +18,11 @@ func TestCodexStart(t *testing.T) {
 	opts := codexOptions(t)
 	_, cli, _, thread := startFakeCodex(t, opts)
 
-	if want := []string{"app-server", "-c", `default_permissions="tutortop"`, "-c"}; len(cli.Args) != 5 || !slices.Equal(cli.Args[:4], want) {
+	if want := []string{"app-server", "-c", `default_permissions="tutortop"`, "-c"}; len(cli.Args) != 9 || !slices.Equal(cli.Args[:4], want) {
 		t.Fatalf("args %q, want %q and the profile", cli.Args, want)
+	}
+	if want := []string{"-c", "features.apps=false", "-c", "features.plugins=false"}; !slices.Equal(cli.Args[5:], want) {
+		t.Errorf("args %q end without %q, so ChatGPT apps and plugins bring their tools", cli.Args, want)
 	}
 	profile := cli.Args[4]
 	for _, entry := range []string{
@@ -39,6 +42,9 @@ func TestCodexStart(t *testing.T) {
 	config, _ := thread.get("params.config").(map[string]any)
 	if mcp, _ := config["mcp_servers.tutortop"].(map[string]any); mcp["url"] != opts.MCPURL || mcp["tool_timeout_sec"] != 1800.0 {
 		t.Errorf("config %v doesn't point at our server with a long tool timeout", config)
+	}
+	if config["mcp_servers.personal.enabled"] != false || config["mcp_servers.tutortop.enabled"] != nil {
+		t.Errorf("config %v, want the learner's own MCP server turned off and ours left on", config)
 	}
 }
 
@@ -392,6 +398,12 @@ func beginCodex(t *testing.T, opts Options) (cli *fakeCLI, started <-chan error,
 	cli = clis.next(t)
 	codexHandshake(t, cli)
 	codexReply(t, cli, codexExpect(t, cli, "account/read"), `{"requiresOpenaiAuth":true,"account":{"type":"chatgpt","email":"a@b.c","planType":"plus"}}`)
+	// The learner's own server, and one named like ours from an older session.
+	config := codexExpect(t, cli, "config/read")
+	if config.str("params.cwd") != opts.Cwd {
+		t.Errorf("config/read %v, want the workspace's config", config)
+	}
+	codexReply(t, cli, config, `{"config":{"mcp_servers":{"personal":{"url":"http://127.0.0.1:2/mcp"},"tutortop":{"url":"http://127.0.0.1:3/mcp"}}}}`)
 	return cli, started, sess, log
 }
 

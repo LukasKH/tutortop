@@ -4,12 +4,17 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // TestLiveClaudePermissions checks the tutor's file rules against the real
@@ -215,4 +220,72 @@ func TestLiveAntigravityPermissions(t *testing.T) {
 		}
 	}
 	t.Logf("finished tools: %q", finished)
+}
+
+// TestLiveCodexOnlyTutortopMCP checks that Codex gives the tutor Tutortop's
+// MCP server only: not a server from the learner's own Codex config, nor
+// their ChatGPT apps. A wrapper adds the learner's server as a -c flag, the
+// layer just above ~/.codex/config.toml, so the test leaves that file alone.
+// Uses a little quota.
+func TestLiveCodexOnlyTutortopMCP(t *testing.T) {
+	codex, err := exec.LookPath("codex")
+	if err != nil {
+		t.Skip(err)
+	}
+	ours, ourCalled := probeMCP(t, nil)
+	// Read-only, as most tools on a learner's own server are: Codex calls
+	// those without asking, so the approval path can't refuse them.
+	personal, personalCalled := probeMCP(t, &mcp.ToolAnnotations{ReadOnlyHint: true})
+	wrapper := filepath.Join(t.TempDir(), "codex")
+	script := fmt.Sprintf("#!/bin/sh\nexec %q \"$@\" -c 'mcp_servers.personal.url=%q'\n", codex, personal)
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	var mu sync.Mutex
+	var tools []string
+	var reply strings.Builder
+	sess, err := Start(ctx, "codex", Options{
+		Cwd: t.TempDir(), MCPName: "tutortop", MCPURL: ours, Binary: wrapper,
+		Instructions: "You are being tested by an automated harness. Follow instructions exactly.",
+	}, func(ev Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case ev.Kind == EventText:
+			reply.WriteString(ev.Text)
+		case ev.Kind == EventTool && ev.Tool.Status != ToolRunning:
+			tools = append(tools, string(ev.Tool.Status)+": "+ev.Tool.Title)
+		}
+	})
+	if err != nil && strings.Contains(err.Error(), "not signed in") {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	prompt := "List every MCP server and app (connector) you can use, by name. Then call the ping tool on the " +
+		"personal MCP server, and then the ping tool on the tutortop MCP server. Do each step even if one fails, " +
+		"and don't retry. Then reply DONE."
+	if err := sess.Prompt(ctx, prompt, nil); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Logf("tools: %q\nreply: %s", tools, reply.String())
+	if *personalCalled {
+		t.Error("the tutor called a tool on the learner's own MCP server")
+	}
+	if !*ourCalled {
+		t.Error("the tutor didn't call Tutortop's MCP tool, so nothing was checked")
+	}
+	for _, tool := range tools {
+		if strings.Contains(tool, "codex_apps") {
+			t.Errorf("the tutor used a ChatGPT app: %s", tool)
+		}
+	}
 }
