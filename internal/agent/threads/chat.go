@@ -107,8 +107,9 @@ func (s *ChatService) ChatImage(wsID, thread, name string) (string, error) {
 	return "data:" + img.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(b), nil
 }
 
-// AnswerQuestions sends the learner's answers to the thread that asked.
-func (s *ChatService) AnswerQuestions(wsID string, answers map[string]string) error {
+// AnswerQuestions sends the learner's answers to the thread that asked,
+// with anything else they added in the form's open box ("" for none).
+func (s *ChatService) AnswerQuestions(wsID string, answers map[string]string, extra string) error {
 	w, err := s.store.Open(wsID)
 	if err != nil {
 		return err
@@ -127,6 +128,9 @@ func (s *ChatService) AnswerQuestions(wsID string, answers map[string]string) er
 		for _, k := range slices.Sorted(maps.Keys(answers)) {
 			fmt.Fprintf(&b, "- %s: %s\n", k, answers[k])
 		}
+	}
+	if extra = strings.TrimSpace(extra); extra != "" {
+		fmt.Fprintf(&b, "\nAnything else:\n%s\n", extra)
 	}
 	if err := s.agents.SetQuestions(w, nil); err != nil {
 		return err

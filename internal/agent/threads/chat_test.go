@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/LukasKH/tutortop/internal/workspace"
@@ -67,5 +68,46 @@ func TestUnrecordedHintIsNotSent(t *testing.T) {
 	}
 	if items, _ := chat.Chat(w.ID, workspace.TaskThread("0001-a").String()); len(items) != 0 {
 		t.Fatalf("chat %+v, want no hint request", items)
+	}
+}
+
+// What the learner adds in the setup form's open box reaches the tutor after
+// their answers, trimmed. A box left blank adds nothing.
+func TestAnswerQuestionsWithExtra(t *testing.T) {
+	ag, fake, w := newHeldAgents(t)
+	chat := NewChatService(&workspace.Store{Root: filepath.Dir(w.Dir)}, ag)
+	plan := workspace.PlanThread.String()
+	ask := func() {
+		t.Helper()
+		q := workspace.Questions{Thread: plan, Questions: []workspace.Question{
+			{ID: "why", Question: "Why Go?"},
+			{ID: "know", Question: "What do you know?"},
+		}}
+		if err := w.SetQuestions(&q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answers := map[string]string{"why": "servers", "know": "Python"}
+
+	ask()
+	if err := chat.AnswerQuestions(w.ID, answers, "  Use https://go.dev/tour/ please\n"); err != nil {
+		t.Fatal(err)
+	}
+	turn := fake.next(t)
+	want := "→ Python\n\nAnything else:\nUse https://go.dev/tour/ please\n"
+	if !strings.HasSuffix(turn.text, want) {
+		t.Errorf("the tutor got %q, want it to end with %q", turn.text, want)
+	}
+	turn.end(nil)
+	if items, _ := chat.Chat(w.ID, plan); len(items) != 1 || !strings.HasSuffix(items[0].Text, want) {
+		t.Errorf("chat %+v, want the answers with the extra text", items)
+	}
+
+	ask()
+	if err := chat.AnswerQuestions(w.ID, answers, " \n "); err != nil {
+		t.Fatal(err)
+	}
+	if turn := fake.next(t); strings.Contains(turn.text, "Anything else") {
+		t.Errorf("the tutor got %q, want no extra section for a blank box", turn.text)
 	}
 }

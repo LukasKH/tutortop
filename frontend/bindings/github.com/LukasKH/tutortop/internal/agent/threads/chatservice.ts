@@ -21,10 +21,11 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as workspace$0 from "../../workspace/models.js";
 
 /**
- * AnswerQuestions sends the learner's answers to the thread that asked.
+ * AnswerQuestions sends the learner's answers to the thread that asked,
+ * with anything else they added in the form's open box ("" for none).
  */
-export function AnswerQuestions(wsID: string, answers: { [_ in string]?: string } | null): $CancellablePromise<void> {
-    return $Call.ByID(260777821, wsID, answers);
+export function AnswerQuestions(wsID: string, answers: { [_ in string]?: string } | null, extra: string): $CancellablePromise<void> {
+    return $Call.ByID(260777821, wsID, answers, extra);
 }
 
 /**

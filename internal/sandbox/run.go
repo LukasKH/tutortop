@@ -72,6 +72,8 @@ type TestResult struct {
 	Passed  bool   `json:"passed"`
 	NotRun  bool   `json:"notRun,omitempty"` // the run stopped before reaching it
 	Message string `json:"message,omitempty"`
+	// Output is what the test printed, when Message doesn't already hold it.
+	Output string `json:"output,omitempty"`
 }
 
 // Run executes the job and returns per-test results. An error is returned only

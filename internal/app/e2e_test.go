@@ -156,7 +156,7 @@ func (j *journey) askTaskTutor(t *testing.T) {
 	if st := idle(t, j.a, j.id); st.Questions == nil || st.Questions.Thread != thread.String() {
 		t.Fatalf("pending form %+v, want one from %s", st.Questions, thread)
 	}
-	if err := j.a.Chat.AnswerQuestions(j.id, map[string]string{"tried": "splitting on spaces", "stuck": "double spaces"}); err != nil {
+	if err := j.a.Chat.AnswerQuestions(j.id, map[string]string{"tried": "splitting on spaces", "stuck": "double spaces"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	answers := j.tutor.next(t, j.a, j.w, thread)

@@ -54,8 +54,8 @@ export function useWorkspace(id: string) {
     if (workspace === id) dispatch({ type: "questions", questions: questions as Questions | null, seq });
   });
 
-  async function answerQuestions(answers: Record<string, string>) {
-    await ChatService.AnswerQuestions(id, answers);
+  async function answerQuestions(answers: Record<string, string>, extra = "") {
+    await ChatService.AnswerQuestions(id, answers, extra);
     dispatch({ type: "questions", questions: null });
   }
 
