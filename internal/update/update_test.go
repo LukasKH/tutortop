@@ -80,52 +80,52 @@ func TestCheckAndInstallLifecycle(t *testing.T) {
 		},
 	}
 
-	svc := NewService(eng, Support{CanSelfUpdate: true}, record)
-	t.Cleanup(func() { _ = svc.ServiceShutdown() })
+	u := New(eng, Support{CanSelfUpdate: true}, record)
+	t.Cleanup(u.Stop)
 
-	if got := svc.Status(); got.ReleaseURL != ReleasesURL+"/latest" {
+	if got := u.Status(); got.ReleaseURL != ReleasesURL+"/latest" {
 		t.Fatalf("initial ReleaseURL: got %q", got.ReleaseURL)
 	}
 
-	st := svc.Check(context.Background())
+	st := u.Check(context.Background())
 	if st.Phase != PhaseAvailable || st.Version != "0.3.0" || st.ReleaseURL != ReleasesURL+"/tag/v0.3.0" {
 		t.Fatalf("after Check: got %+v", st)
 	}
 
-	if err := svc.Install(); err != nil {
+	if err := u.Install(); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
 	<-downloadReady
-	if got := svc.Status(); got.Phase != PhaseDownloading || got.Written != 50 || got.Total != 100 {
+	if got := u.Status(); got.Phase != PhaseDownloading || got.Written != 50 || got.Total != 100 {
 		t.Fatalf("mid-install: got %+v", got)
 	}
 
 	// A second Install while running is a no-op, and Check leaves it alone.
-	if err := svc.Install(); err != nil {
+	if err := u.Install(); err != nil {
 		t.Fatalf("second Install: %v", err)
 	}
-	if got := svc.Check(context.Background()); got.Phase != PhaseDownloading {
+	if got := u.Check(context.Background()); got.Phase != PhaseDownloading {
 		t.Fatalf("Check during install: got %+v", got)
 	}
 
 	close(downloadDone)
-	waitForPhase(t, svc, PhaseReady)
+	waitForPhase(t, u, PhaseReady)
 
 	// Failed Restart keeps PhaseReady so the user can retry without re-downloading.
 	eng.restart = func(context.Context) error { return errors.New("helper timed out") }
-	if err := svc.Restart(context.Background()); err == nil {
+	if err := u.Restart(context.Background()); err == nil {
 		t.Fatal("expected Restart error")
 	}
-	if got := svc.Status(); got.Phase != PhaseReady || got.Error != "helper timed out" {
+	if got := u.Status(); got.Phase != PhaseReady || got.Error != "helper timed out" {
 		t.Fatalf("after failed Restart: got %+v", got)
 	}
 
 	// Retry Restart succeeds.
 	eng.restart = func(context.Context) error { return nil }
-	if err := svc.Restart(context.Background()); err != nil {
+	if err := u.Restart(context.Background()); err != nil {
 		t.Fatalf("retry Restart: %v", err)
 	}
-	if got := svc.Status(); got.Phase != PhaseRestarting || got.Error != "" {
+	if got := u.Status(); got.Phase != PhaseRestarting || got.Error != "" {
 		t.Fatalf("after Restart: got %+v", got)
 	}
 
@@ -146,15 +146,15 @@ func TestErrorsPreserveRetryPhase(t *testing.T) {
 			return errors.New("signature mismatch")
 		},
 	}
-	svc := NewService(eng, Support{CanSelfUpdate: true}, nil)
-	t.Cleanup(func() { _ = svc.ServiceShutdown() })
+	u := New(eng, Support{CanSelfUpdate: true}, nil)
+	t.Cleanup(u.Stop)
 
-	svc.Check(context.Background())
-	if err := svc.Install(); err != nil {
+	u.Check(context.Background())
+	if err := u.Install(); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
-	waitForPhase(t, svc, PhaseAvailable)
-	if got := svc.Status(); got.Version != "0.3.0" || got.Error != "signature mismatch" {
+	waitForPhase(t, u, PhaseAvailable)
+	if got := u.Status(); got.Version != "0.3.0" || got.Error != "signature mismatch" {
 		t.Fatalf("after failed download: got %+v", got)
 	}
 
@@ -165,7 +165,7 @@ func TestErrorsPreserveRetryPhase(t *testing.T) {
 	}
 	eng.mu.Unlock()
 
-	st := svc.Check(context.Background())
+	st := u.Check(context.Background())
 	if st.Phase != PhaseAvailable || st.Version != "0.3.0" || st.Error != "network unreachable" {
 		t.Fatalf("after failed re-check: got %+v", st)
 	}
@@ -177,14 +177,14 @@ func TestManualOnlyRefusesInstall(t *testing.T) {
 			return &Release{Version: "0.4.0"}, nil
 		},
 	}
-	svc := NewService(eng, ManualOnly("system package"), nil)
-	t.Cleanup(func() { _ = svc.ServiceShutdown() })
+	u := New(eng, ManualOnly("system package"), nil)
+	t.Cleanup(u.Stop)
 
-	st := svc.Check(context.Background())
+	st := u.Check(context.Background())
 	if st.Phase != PhaseAvailable || st.CanSelfUpdate || st.ManualReason != "system package" || st.ReleaseURL != ReleasesURL+"/tag/v0.4.0" {
 		t.Fatalf("after Check: %+v", st)
 	}
-	if err := svc.Install(); err == nil {
+	if err := u.Install(); err == nil {
 		t.Fatal("expected Install to refuse manual-only installation")
 	}
 }
@@ -198,16 +198,16 @@ func TestBackgroundCheckSilentErrorAndNewerRelease(t *testing.T) {
 			return nil, errors.New("offline")
 		},
 	}
-	svc := NewService(eng, Support{CanSelfUpdate: true}, nil)
-	svc.startupDelay = time.Millisecond
-	svc.checkInterval = 0
-	t.Cleanup(func() { _ = svc.ServiceShutdown() })
+	u := New(eng, Support{CanSelfUpdate: true}, nil)
+	u.startupDelay = time.Millisecond
+	u.checkInterval = 0
+	t.Cleanup(u.Stop)
 
-	Start(svc)
+	u.Start()
 	<-firstDone
-	_ = svc.ServiceShutdown()
+	u.Stop()
 
-	if got := svc.Status(); got.Phase != PhaseIdle || got.Error != "" {
+	if got := u.Status(); got.Phase != PhaseIdle || got.Error != "" {
 		t.Fatalf("silent background error should not surface: got %+v", got)
 	}
 
@@ -223,20 +223,20 @@ func TestBackgroundCheckSilentErrorAndNewerRelease(t *testing.T) {
 			return &Release{Version: v}, nil
 		},
 	}
-	svc2 := NewService(eng2, Support{CanSelfUpdate: true}, nil)
-	svc2.startupDelay = time.Millisecond
-	svc2.checkInterval = 5 * time.Millisecond
-	t.Cleanup(func() { _ = svc2.ServiceShutdown() })
+	u2 := New(eng2, Support{CanSelfUpdate: true}, nil)
+	u2.startupDelay = time.Millisecond
+	u2.checkInterval = 5 * time.Millisecond
+	t.Cleanup(u2.Stop)
 
-	Start(svc2)
+	u2.Start()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if svc2.Status().Version == "0.3.1" {
+		if u2.Status().Version == "0.3.1" {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("expected background check to pick up 0.3.1, got %+v", svc2.Status())
+	t.Fatalf("expected background check to pick up 0.3.1, got %+v", u2.Status())
 }
 
 func TestDetectSupport(t *testing.T) {
@@ -365,14 +365,14 @@ func TestDetectSupport(t *testing.T) {
 	}
 }
 
-func waitForPhase(t *testing.T, svc *Service, want Phase) {
+func waitForPhase(t *testing.T, u *Updater, want Phase) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if svc.Status().Phase == want {
+		if u.Status().Phase == want {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for phase %q (got %+v)", want, svc.Status())
+	t.Fatalf("timed out waiting for phase %q (got %+v)", want, u.Status())
 }

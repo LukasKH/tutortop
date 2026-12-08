@@ -72,11 +72,11 @@ func main() {
 	// Wired after application.New so Support reflects whether Wails' updater
 	// initialized cleanly, and internal/app stays independent of Wails.
 	engine, support := newWailsUpdater(wails)
-	updates := update.NewService(engine, support, func(s update.State) {
+	updater := update.New(engine, support, func(s update.State) {
 		events.Emit(events.UpdateChanged, s)
 	})
-	wails.RegisterService(application.NewService(updates))
-	update.Start(updates)
+	wails.RegisterService(application.NewService(update.NewService(updater)))
+	updater.Start()
 	services.Start()
 
 	win := wails.Window.NewWithOptions(application.WebviewWindowOptions{

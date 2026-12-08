@@ -312,19 +312,19 @@ func newTestDevice(t *testing.T, fg *fakeGitHub, mode settings.SyncMode) (*Servi
 	}
 	browser := &fakeBrowser{}
 	busy := &fakeBusy{busy: map[string]bool{}, idleChecks: map[string]int{}}
-	svc := NewService(wsStore, setStore, cfgDir, browser, busy)
-	svc.api.webBase = fg.srv.URL
-	svc.api.apiBase = fg.srv.URL
-	svc.api.remoteBase = fg.remoteBase()
-	svc.api.clientIDValue = "test-client-id"
+	svc := NewService(NewSyncer(wsStore, setStore, cfgDir, browser, busy))
+	svc.sync.api.webBase = fg.srv.URL
+	svc.sync.api.apiBase = fg.srv.URL
+	svc.sync.api.remoteBase = fg.remoteBase()
+	svc.sync.api.clientIDValue = "test-client-id"
 	// Keep background debounce timers long by default so tests that drive sync
 	// explicitly don't race background timers; scheduler tests shorten them.
-	svc.sched.milestoneDelay = time.Hour
-	svc.sched.inactivityDelay = time.Hour
-	svc.sched.idlePullEvery = time.Hour
-	svc.sched.shutdownTimeout = 10 * time.Second
+	svc.sync.sched.milestoneDelay = time.Hour
+	svc.sync.sched.inactivityDelay = time.Hour
+	svc.sync.sched.idlePullEvery = time.Hour
+	svc.sync.sched.shutdownTimeout = 10 * time.Second
 	wsStore.OnChange(func(wsID string, kind workspace.ChangeKind) {
-		HandleWorkspaceChange(svc, wsID, kind)
+		svc.sync.HandleWorkspaceChange(wsID, kind)
 	})
 	t.Cleanup(func() { _ = svc.ServiceShutdown() })
 	return svc, wsStore, setStore, browser, busy
@@ -333,7 +333,7 @@ func newTestDevice(t *testing.T, fg *fakeGitHub, mode settings.SyncMode) (*Servi
 func newSignedInDevice(t *testing.T, fg *fakeGitHub, mode settings.SyncMode) (*Service, *workspace.Store, *settings.Store, *fakeBrowser, *fakeBusy) {
 	t.Helper()
 	svc, wsStore, setStore, browser, busy := newTestDevice(t, fg, mode)
-	if err := svc.auth.tokens.save(tokenRecord{Token: fg.validToken, User: fg.user}); err != nil {
+	if err := svc.sync.auth.tokens.save(tokenRecord{Token: fg.validToken, User: fg.user}); err != nil {
 		t.Fatal(err)
 	}
 	return svc, wsStore, setStore, browser, busy
@@ -374,7 +374,7 @@ func TestDeviceFlowSignInAndOut(t *testing.T) {
 		t.Errorf("browser opened %v, want 1 verification URL", browser.urls)
 	}
 	if runtime.GOOS != "windows" {
-		info, err := os.Stat(svc.auth.tokens.path)
+		info, err := os.Stat(svc.sync.auth.tokens.path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -398,7 +398,7 @@ func TestDeviceFlowSignInAndOut(t *testing.T) {
 func TestSignOutDuringFinishSignInStaysSignedOut(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svc, _, setStore, _, _ := newTestDevice(t, fg, settings.SyncOff)
-	svc.api.http = &http.Client{Transport: signOutAfterUser{svc: svc}}
+	svc.sync.api.http = &http.Client{Transport: signOutAfterUser{svc: svc}}
 	ctx := context.Background()
 
 	if _, err := svc.SignIn(ctx); err != nil {
@@ -643,7 +643,7 @@ func TestSyncAllAutoLinksAutoClonesAndRespectsLocalDelete(t *testing.T) {
 func TestBusyWorkspaceDeferredUntilIdle(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svc, store, _, _, busy := newSignedInDevice(t, fg, settings.SyncAll)
-	svc.sched.milestoneDelay = 20 * time.Millisecond
+	svc.sync.sched.milestoneDelay = 20 * time.Millisecond
 	ctx := context.Background()
 
 	w, err := store.Create("Learn Zig", "claude")
@@ -665,7 +665,7 @@ func TestBusyWorkspaceDeferredUntilIdle(t *testing.T) {
 	busy.mu.Lock()
 	busy.busy[w.ID] = false
 	busy.mu.Unlock()
-	NotifyIdle(svc, w.ID)
+	svc.sync.NotifyIdle(w.ID)
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -859,22 +859,22 @@ func newSchedulerService(t *testing.T) *Service {
 	if err := setStore.Save(settings.Prefs{Provider: "claude", SyncMode: settings.SyncSelected}); err != nil {
 		t.Fatal(err)
 	}
-	svc := NewService(wsStore, setStore, cfgDir, nil, nil)
-	svc.sched.milestoneDelay = 5 * time.Second
-	svc.sched.inactivityDelay = 5 * time.Minute
-	t.Cleanup(svc.sched.stop)
+	svc := NewService(NewSyncer(wsStore, setStore, cfgDir, nil, nil))
+	svc.sync.sched.milestoneDelay = 5 * time.Second
+	svc.sync.sched.inactivityDelay = 5 * time.Minute
+	t.Cleanup(svc.sync.sched.stop)
 	return svc
 }
 
 func TestEditsResetInactivityDeadline(t *testing.T) {
 	svc := newSchedulerService(t)
 
-	HandleWorkspaceChange(svc, "learn-go", workspace.ChangeEdited)
-	firstDue := svc.sched.deadline("learn-go")
+	svc.sync.HandleWorkspaceChange("learn-go", workspace.ChangeEdited)
+	firstDue := svc.sync.sched.deadline("learn-go")
 	time.Sleep(20 * time.Millisecond)
-	HandleWorkspaceChange(svc, "learn-go", workspace.ChangeEdited)
+	svc.sync.HandleWorkspaceChange("learn-go", workspace.ChangeEdited)
 
-	if againDue := svc.sched.deadline("learn-go"); !againDue.After(firstDue) {
+	if againDue := svc.sync.sched.deadline("learn-go"); !againDue.After(firstDue) {
 		t.Errorf("second edit left the inactivity deadline at %v, want it reset past %v", againDue, firstDue)
 	}
 }
@@ -882,11 +882,11 @@ func TestEditsResetInactivityDeadline(t *testing.T) {
 func TestMilestoneDebounceNotStarvedByEdits(t *testing.T) {
 	svc := newSchedulerService(t)
 
-	HandleWorkspaceChange(svc, "learn-go", workspace.ChangeCommitted)
-	milestoneDue := svc.sched.deadline("learn-go")
+	svc.sync.HandleWorkspaceChange("learn-go", workspace.ChangeCommitted)
+	milestoneDue := svc.sync.sched.deadline("learn-go")
 
-	HandleWorkspaceChange(svc, "learn-go", workspace.ChangeEdited)
-	afterEditDue := svc.sched.deadline("learn-go")
+	svc.sync.HandleWorkspaceChange("learn-go", workspace.ChangeEdited)
+	afterEditDue := svc.sync.sched.deadline("learn-go")
 
 	if !afterEditDue.Equal(milestoneDue) {
 		t.Errorf("ChangeEdited pushed back milestone deadline from %v to %v", milestoneDue, afterEditDue)
@@ -944,7 +944,7 @@ func TestSyncIfIdleBackfillsMissingUserBeforeAutoLink(t *testing.T) {
 	fg := newFakeGitHub(t)
 	svc, store, _, _, _ := newTestDevice(t, fg, settings.SyncAll)
 	// Save a valid token with an empty cached User to exercise the backfill path.
-	if err := svc.auth.tokens.save(tokenRecord{Token: fg.validToken}); err != nil {
+	if err := svc.sync.auth.tokens.save(tokenRecord{Token: fg.validToken}); err != nil {
 		t.Fatal(err)
 	}
 	w, err := store.Create("Learn OCaml", "claude")
@@ -968,7 +968,7 @@ func TestSyncIfIdleBackfillsMissingUserBeforeAutoLink(t *testing.T) {
 	}
 	fg.mu.Unlock()
 
-	svc.syncIfIdle(context.Background(), w.ID)
+	svc.sync.syncIfIdle(context.Background(), w.ID)
 
 	if st := svc.WorkspaceStatus(w.ID); st.State != StateSynced {
 		t.Fatalf("WorkspaceStatus after syncIfIdle = %+v, want synced", st)

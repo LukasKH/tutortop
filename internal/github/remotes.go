@@ -24,14 +24,14 @@ import (
 // not yet exist in the local workspaces folder (matched by folder ID or origin
 // repository URL).
 func (s *Service) RemoteWorkspaces(ctx context.Context) ([]RemoteWorkspace, error) {
-	if s.settings.Load().SyncMode == settings.SyncOff {
+	if s.sync.settings.Load().SyncMode == settings.SyncOff {
 		return []RemoteWorkspace{}, nil
 	}
-	rec, err := s.auth.require(ctx)
+	rec, err := s.sync.auth.require(ctx)
 	if err != nil {
 		return []RemoteWorkspace{}, err
 	}
-	missing, err := s.missingRemotes(ctx, rec.Token)
+	missing, err := s.sync.missingRemotes(ctx, rec.Token)
 	if err != nil {
 		return []RemoteWorkspace{}, err
 	}
@@ -48,22 +48,22 @@ func (s *Service) DownloadWorkspace(ctx context.Context, repoFullName string) (s
 	if err != nil {
 		return "", err
 	}
-	rec, err := s.auth.require(ctx)
+	rec, err := s.sync.auth.require(ctx)
 	if err != nil {
 		return "", err
 	}
-	repo, err := s.api.getRepo(ctx, rec.Token, owner, name)
+	repo, err := s.sync.api.getRepo(ctx, rec.Token, owner, name)
 	if err != nil {
 		return "", fmt.Errorf("reading %s from GitHub: %w", repoFullName, err)
 	}
 	if err := repo.checkEligible("downloads"); err != nil {
 		return "", err
 	}
-	_ = s.deleted.remove(repo.FullName) // explicit download re-enables SyncAll
-	return s.cloneRemote(ctx, repo.toRemote(wsID), rec.Token)
+	_ = s.sync.deleted.remove(repo.FullName) // explicit download re-enables SyncAll
+	return s.sync.cloneRemote(ctx, repo.toRemote(wsID), rec.Token)
 }
 
-func (s *Service) cloneMissingRemotes(ctx context.Context, token string) error {
+func (s *Syncer) cloneMissingRemotes(ctx context.Context, token string) error {
 	missing, err := s.missingRemotes(ctx, token)
 	if err != nil {
 		return err
@@ -81,7 +81,7 @@ func (s *Service) cloneMissingRemotes(ctx context.Context, token string) error {
 	return errors.Join(errs...)
 }
 
-func (s *Service) missingRemotes(ctx context.Context, token string) ([]RemoteWorkspace, error) {
+func (s *Syncer) missingRemotes(ctx context.Context, token string) ([]RemoteWorkspace, error) {
 	repos, err := s.api.listWorkspaceRepos(ctx, token)
 	if err != nil {
 		return nil, err
@@ -97,7 +97,7 @@ func (s *Service) missingRemotes(ctx context.Context, token string) ([]RemoteWor
 	return missing, nil
 }
 
-func (s *Service) cloneRemote(ctx context.Context, r RemoteWorkspace, token string) (string, error) {
+func (s *Syncer) cloneRemote(ctx context.Context, r RemoteWorkspace, token string) (string, error) {
 	w, err := s.store.Clone(ctx, r.cloneURL, r.WorkspaceID, token)
 	if err != nil {
 		return "", fmt.Errorf("downloading %s: %w", r.Title, err)
@@ -112,7 +112,7 @@ func (s *Service) cloneRemote(ctx context.Context, r RemoteWorkspace, token stri
 	return w.ID, nil
 }
 
-func (s *Service) localInventory(ctx context.Context) (ids, repos map[string]bool) {
+func (s *Syncer) localInventory(ctx context.Context) (ids, repos map[string]bool) {
 	ids = map[string]bool{}
 	repos = map[string]bool{}
 	list, err := s.store.List()

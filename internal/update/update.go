@@ -83,16 +83,9 @@ type Support struct {
 	ManualReason  string
 }
 
-// Start runs a quiet update check shortly after startup and periodically while
-// the app stays open. Safe to call more than once; does nothing without an
-// engine.
-func Start(s *Service) {
-	s.start()
-}
-
-// Service exposes update checks, downloads and restarts to the frontend as a
-// Wails service. Downloads outlive the Settings dialog that starts them.
-type Service struct {
+// Updater checks for updates in the background, and downloads and installs
+// one when asked. Downloads outlive the Settings dialog that starts them.
+type Updater struct {
 	engine        Engine
 	onChange      func(State)
 	startupDelay  time.Duration
@@ -110,12 +103,12 @@ type Service struct {
 	wg         sync.WaitGroup
 }
 
-// NewService builds an update service for engine. When engine is nil (as in
-// tests or when updater initialization failed), checks are no-ops. onChange is
-// called in strict state-transition order whenever State changes.
-func NewService(engine Engine, support Support, onChange func(State)) *Service {
+// New builds an updater on engine. When engine is nil (as in tests or when
+// updater initialization failed), checks are no-ops. onChange is called in
+// strict state-transition order whenever State changes.
+func New(engine Engine, support Support, onChange func(State)) *Updater {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
-	return &Service{
+	return &Updater{
 		engine:        engine,
 		onChange:      onChange,
 		startupDelay:  defaultStartupDelay,
@@ -132,31 +125,42 @@ func NewService(engine Engine, support Support, onChange func(State)) *Service {
 	}
 }
 
-// ServiceShutdown stops background checks and any download in progress.
-func (s *Service) ServiceShutdown() error {
-	s.stopCancel()
-	s.wg.Wait()
-	return nil
+// Start runs a quiet update check shortly after startup and periodically while
+// the app stays open. Safe to call more than once; does nothing without an
+// engine.
+func (u *Updater) Start() {
+	if u.engine == nil {
+		return
+	}
+	u.startOnce.Do(func() {
+		u.wg.Go(u.backgroundLoop)
+	})
+}
+
+// Stop stops background checks and any download in progress.
+func (u *Updater) Stop() {
+	u.stopCancel()
+	u.wg.Wait()
 }
 
 // Status returns the current updater state.
-func (s *Service) Status() State {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.state
+func (u *Updater) Status() State {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.state
 }
 
 // Check asks the update feed for a newer release and updates the state. If a
 // check, download or restart is already running, or an update is already
 // staged, Check returns the current state without disturbing it.
-func (s *Service) Check(ctx context.Context) State {
-	if s.engine == nil {
-		return s.Status()
+func (u *Updater) Check(ctx context.Context) State {
+	if u.engine == nil {
+		return u.Status()
 	}
 
 	var prev Phase
 	started := false
-	cur := s.mutate(func(st *State) bool {
+	cur := u.mutate(func(st *State) bool {
 		if !canCheck(st.Phase) {
 			return false
 		}
@@ -173,11 +177,11 @@ func (s *Service) Check(ctx context.Context) State {
 	checkCtx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 
-	s.checkMu.Lock()
-	rel, err := s.engine.Check(checkCtx)
-	s.checkMu.Unlock()
+	u.checkMu.Lock()
+	rel, err := u.engine.Check(checkCtx)
+	u.checkMu.Unlock()
 
-	return s.mutate(func(st *State) bool {
+	return u.mutate(func(st *State) bool {
 		if err != nil {
 			st.Phase = prev
 			st.Error = err.Error()
@@ -191,14 +195,14 @@ func (s *Service) Check(ctx context.Context) State {
 // Install downloads, verifies and stages the available update in the
 // background so closing Settings does not interrupt it. Progress and
 // completion arrive through the update:changed event.
-func (s *Service) Install() error {
-	if s.engine == nil {
+func (u *Updater) Install() error {
+	if u.engine == nil {
 		return errors.New("updater is not configured")
 	}
 
 	var startErr error
 	started := false
-	s.mutate(func(st *State) bool {
+	u.mutate(func(st *State) bool {
 		if !st.CanSelfUpdate {
 			startErr = errors.New("automatic updates are not supported for this installation")
 			return false
@@ -226,19 +230,19 @@ func (s *Service) Install() error {
 		return nil
 	}
 
-	s.wg.Go(s.runInstall)
+	u.wg.Go(u.runInstall)
 	return nil
 }
 
 // Restart hands the staged update to the swap helper and quits Tutortop so it
 // relaunches into the new version.
-func (s *Service) Restart(ctx context.Context) error {
-	if s.engine == nil {
+func (u *Updater) Restart(ctx context.Context) error {
+	if u.engine == nil {
 		return errors.New("updater is not configured")
 	}
 
 	started := false
-	s.mutate(func(st *State) bool {
+	u.mutate(func(st *State) bool {
 		if st.Phase != PhaseReady {
 			return false
 		}
@@ -251,10 +255,10 @@ func (s *Service) Restart(ctx context.Context) error {
 		return errors.New("no update is ready to install")
 	}
 
-	if err := s.engine.Restart(ctx); err != nil {
+	if err := u.engine.Restart(ctx); err != nil {
 		// Wails reclaims the staging dir when helper startup fails, so the
 		// update stays ready for another Restart attempt.
-		s.mutate(func(st *State) bool {
+		u.mutate(func(st *State) bool {
 			st.Phase = PhaseReady
 			st.Error = err.Error()
 			return true
@@ -264,50 +268,41 @@ func (s *Service) Restart(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) start() {
-	if s.engine == nil {
-		return
-	}
-	s.startOnce.Do(func() {
-		s.wg.Go(s.backgroundLoop)
-	})
-}
-
-func (s *Service) backgroundLoop() {
-	timer := time.NewTimer(s.startupDelay)
+func (u *Updater) backgroundLoop() {
+	timer := time.NewTimer(u.startupDelay)
 	defer timer.Stop()
 	for {
 		select {
-		case <-s.stopCtx.Done():
+		case <-u.stopCtx.Done():
 			return
 		case <-timer.C:
-			s.checkSilent()
-			if s.checkInterval <= 0 {
+			u.checkSilent()
+			if u.checkInterval <= 0 {
 				return
 			}
-			timer.Reset(s.checkInterval)
+			timer.Reset(u.checkInterval)
 		}
 	}
 }
 
 // checkSilent checks in the background without moving the UI into checking or
 // surfacing errors, so going offline never interrupts the user.
-func (s *Service) checkSilent() {
-	if !canCheck(s.Status().Phase) {
+func (u *Updater) checkSilent() {
+	if !canCheck(u.Status().Phase) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(s.stopCtx, checkTimeout)
+	ctx, cancel := context.WithTimeout(u.stopCtx, checkTimeout)
 	defer cancel()
 
-	s.checkMu.Lock()
-	rel, err := s.engine.Check(ctx)
-	s.checkMu.Unlock()
+	u.checkMu.Lock()
+	rel, err := u.engine.Check(ctx)
+	u.checkMu.Unlock()
 	if err != nil {
 		return
 	}
 
-	s.mutate(func(st *State) bool {
+	u.mutate(func(st *State) bool {
 		if !canCheck(st.Phase) {
 			return false
 		}
@@ -316,9 +311,9 @@ func (s *Service) checkSilent() {
 	})
 }
 
-func (s *Service) runInstall() {
-	err := s.engine.DownloadAndInstall(s.stopCtx, func(written, total int64) {
-		s.mutate(func(st *State) bool {
+func (u *Updater) runInstall() {
+	err := u.engine.DownloadAndInstall(u.stopCtx, func(written, total int64) {
+		u.mutate(func(st *State) bool {
 			if st.Phase != PhaseDownloading {
 				return false
 			}
@@ -328,9 +323,9 @@ func (s *Service) runInstall() {
 		})
 	})
 
-	s.mutate(func(st *State) bool {
+	u.mutate(func(st *State) bool {
 		if err != nil {
-			if s.stopCtx.Err() != nil {
+			if u.stopCtx.Err() != nil {
 				return false
 			}
 			st.Phase = PhaseAvailable
@@ -345,15 +340,15 @@ func (s *Service) runInstall() {
 	})
 }
 
-// mutate updates s.state under s.mu and emits while still holding the lock, so
+// mutate updates u.state under u.mu and emits while still holding the lock, so
 // concurrent progress events can never be delivered out of order after Ready.
-func (s *Service) mutate(change func(*State) bool) State {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if change(&s.state) && s.onChange != nil {
-		s.onChange(s.state)
+func (u *Updater) mutate(change func(*State) bool) State {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if change(&u.state) && u.onChange != nil {
+		u.onChange(u.state)
 	}
-	return s.state
+	return u.state
 }
 
 func applyRelease(st *State, rel *Release) {
@@ -390,3 +385,36 @@ func releaseURL(version string) string {
 	}
 	return ReleasesURL + "/tag/v" + version
 }
+
+// Service serves the updater to the frontend.
+type Service struct {
+	updater *Updater
+}
+
+// NewService serves updater to the frontend.
+func NewService(updater *Updater) *Service {
+	return &Service{updater: updater}
+}
+
+// ServiceShutdown stops background checks and any download in progress.
+func (s *Service) ServiceShutdown() error {
+	s.updater.Stop()
+	return nil
+}
+
+// Status returns the current updater state.
+func (s *Service) Status() State { return s.updater.Status() }
+
+// Check asks the update feed for a newer release and updates the state. If a
+// check, download or restart is already running, or an update is already
+// staged, Check returns the current state without disturbing it.
+func (s *Service) Check(ctx context.Context) State { return s.updater.Check(ctx) }
+
+// Install downloads, verifies and stages the available update in the
+// background so closing Settings does not interrupt it. Progress and
+// completion arrive through the update:changed event.
+func (s *Service) Install() error { return s.updater.Install() }
+
+// Restart hands the staged update to the swap helper and quits Tutortop so it
+// relaunches into the new version.
+func (s *Service) Restart(ctx context.Context) error { return s.updater.Restart(ctx) }

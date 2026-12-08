@@ -34,6 +34,8 @@ type Services struct {
 	Editor     *editor.Service
 	Copilot    *copilot.Service
 	GitHub     *github.Service
+
+	sync *github.Syncer // GitHub's background sync, which Start starts
 }
 
 // New builds the services on the user's workspaces and settings, with
@@ -65,7 +67,7 @@ func New(browser copilot.Browser) (*Services, error) {
 // workspace sync.
 func (s *Services) Start() {
 	s.Workspaces.warmUp()
-	github.Start(s.GitHub)
+	s.sync.Start()
 }
 
 // newServices builds the pieces several services share once, and the
@@ -74,16 +76,10 @@ func (s *Services) Start() {
 func newServices(store *workspace.Store, settingsStore *settings.Store, configDir string, runner *sandbox.Runner, agents *threads.Agents, browser copilot.Browser) *Services {
 	writers := threads.NewWriters(agents)
 	servers := editor.NewServers()
-	gh := github.NewService(store, settingsStore, configDir, browser, agents)
-	store.OnChange(func(wsID string, kind workspace.ChangeKind) {
-		github.HandleWorkspaceChange(gh, wsID, kind)
-	})
-	agents.OnIdle(func(wsID string) {
-		github.NotifyIdle(gh, wsID)
-	})
-	settingsStore.OnSyncModeChange(func() {
-		github.NotifySettingsChanged(gh)
-	})
+	sync := github.NewSyncer(store, settingsStore, configDir, browser, agents)
+	store.OnChange(sync.HandleWorkspaceChange)
+	agents.OnIdle(sync.NotifyIdle)
+	settingsStore.OnSyncModeChange(sync.NotifySettingsChanged)
 	return &Services{
 		Settings:   settings.NewService(settingsStore, runner, store.Root),
 		Workspaces: newWorkspaceService(store, settingsStore, runner, agents, writers, servers),
@@ -92,6 +88,7 @@ func newServices(store *workspace.Store, settingsStore *settings.Store, configDi
 		Chat:       threads.NewChatService(store, agents),
 		Editor:     editor.NewService(store, runner, servers),
 		Copilot:    copilot.NewService(filepath.Join(xdg.DataHome, "tutortop", "copilot"), browser),
-		GitHub:     gh,
+		GitHub:     github.NewService(sync),
+		sync:       sync,
 	}
 }
