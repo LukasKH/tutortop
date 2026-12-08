@@ -7,6 +7,7 @@ package threads
 import (
 	"context"
 	"errors"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -503,7 +504,10 @@ func (ag *Agents) open(ctx context.Context, w *workspace.Workspace, ta *threadAg
 	// Saved before the first turn, so the id is on disk even if the app
 	// quits during it.
 	if err == nil && resume {
-		_ = w.SetResumeID(string(ta.cfg.Provider), ta.thread, cli.ID())
+		if err := w.SetResumeID(string(ta.cfg.Provider), ta.thread, cli.ID()); err != nil {
+			// The session works; only the next start begins a fresh one.
+			log.Printf("saving the session id of %s/%s: %v", w.ID, ta.key.name, err)
+		}
 	}
 	return cli, err
 }
@@ -697,7 +701,7 @@ func (ta *threadAgent) close() {
 		ta.cancel()
 		ta.tr.close()
 		if ta.opened() {
-			_ = ta.cli.Close()
+			_ = ta.cli.Close() // the agent is ending; Close's error changes nothing
 		}
 	})
 }

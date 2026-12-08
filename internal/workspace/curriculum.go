@@ -114,7 +114,7 @@ func (w *Workspace) ApproveProposal() (*Curriculum, error) {
 	if err := writeYAML(w.path("curriculum.yaml"), p); err != nil {
 		return nil, err
 	}
-	_ = os.Remove(w.path(".tutortop", "proposal.yaml"))
+	_ = os.Remove(w.path(".tutortop", "proposal.yaml")) // left behind, the approved plan shows as proposed again until rejected
 	w.commit(fmt.Sprintf("Curriculum revision %d", p.Revision))
 	return p, nil
 }

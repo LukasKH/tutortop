@@ -100,7 +100,7 @@ func (r *Runner) StartLanguageServer(ctx context.Context, tc Toolchain, files Fi
 		cmd:    cmd,
 		cleanup: func() {
 			remove()
-			_ = stdout.Close()
+			_ = stdout.Close() // the server is stopping; nothing reads it any more
 		},
 	}
 	// Reap the process when it exits on its own; the reader then sees EOF.
@@ -115,9 +115,9 @@ func (r *Runner) StartLanguageServer(ctx context.Context, tc Toolchain, files Fi
 // Close stops the server and removes its container.
 func (s *LanguageServer) Close() {
 	s.closeOnce.Do(func() {
-		_ = s.Stdin.Close()
+		_ = s.Stdin.Close() // the server may have exited already
 		if s.cmd.Process != nil {
-			_ = s.cmd.Process.Kill()
+			_ = s.cmd.Process.Kill() // the process may have exited already
 		}
 		s.cleanup()
 	})

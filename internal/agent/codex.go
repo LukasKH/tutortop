@@ -188,7 +188,7 @@ func (s *codexSession) interrupt(turnID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, _ = s.rpc.Call[json.RawMessage](ctx, "turn/interrupt", map[string]any{"threadId": s.threadID, "turnId": turnID})
+		_, _ = s.rpc.Call[json.RawMessage](ctx, "turn/interrupt", map[string]any{"threadId": s.threadID, "turnId": turnID}) // if the turn ended meanwhile, there's nothing to interrupt
 	}()
 }
 
@@ -376,7 +376,7 @@ func startCodexServer(ctx context.Context, binary, cwd string,
 	}); err != nil {
 		return nil, nil, proc.abort(err)
 	}
-	_ = rpc.Notify("initialized", nil)
+	_ = rpc.Notify("initialized", nil) // a CLI that exited fails the first request, which reports it
 	return proc, rpc, nil
 }
 

@@ -1,6 +1,7 @@
 package threads
 
 import (
+	"log"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -18,8 +19,16 @@ import (
 // Post saves a chat item and shows it in the UI.
 func Post(w *workspace.Workspace, item workspace.ChatItem) {
 	item.ID, item.At = uuid.New().String(), time.Now()
-	_ = w.AppendChat(item)
+	save(w, item)
 	events.Emit(events.ChatMessage, chatEvent(w.ID, item))
+}
+
+// save adds item to its chat. A failure loses it only from the saved chat:
+// the learner has seen it already, so it's logged, not shown.
+func save(w *workspace.Workspace, item workspace.ChatItem) {
+	if err := w.AppendChat(item); err != nil {
+		log.Printf("saving a message in %s/%s: %v", w.ID, item.Thread, err)
+	}
 }
 
 // chatEvent is the chat:message event that shows item.
@@ -130,7 +139,7 @@ func (t *transcript) showTool(tool agent.Tool) {
 	// A failed call is the tutor's to recover from, not the learner's:
 	// the UI drops it, and it isn't saved.
 	if tool.Status == agent.ToolDone {
-		_ = t.ws.AppendChat(*item)
+		save(t.ws, *item)
 	}
 }
 
@@ -164,7 +173,7 @@ func (t *transcript) showWorking(thinking, preparing string) {
 
 func (t *transcript) endText() {
 	if t.current != nil {
-		_ = t.ws.AppendChat(*t.current)
+		save(t.ws, *t.current)
 		t.current = nil
 	}
 }
@@ -191,7 +200,7 @@ func (t *transcript) supersedeTurn() {
 	for _, item := range t.tools {
 		if item != nil {
 			item.Status = workspace.ChatDone
-			_ = t.ws.AppendChat(*item)
+			save(t.ws, *item)
 			events.Emit(events.ChatMessage, chatEvent(t.ws.ID, *item))
 		}
 	}
@@ -216,7 +225,7 @@ func (t *transcript) endTurn() {
 		for _, item := range t.tools {
 			if item != nil {
 				item.Status = workspace.ChatDone
-				_ = t.ws.AppendChat(*item)
+				save(t.ws, *item)
 			}
 		}
 		clear(t.tools)

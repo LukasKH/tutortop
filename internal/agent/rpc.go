@@ -126,7 +126,7 @@ func (c *rpcConn) answer(m rpcMessage) {
 	} else {
 		reply["result"] = result
 	}
-	_ = c.proc.send(reply)
+	_ = c.proc.send(reply) // the CLI exited; its reader reports that
 }
 
 type rpcMessage struct {

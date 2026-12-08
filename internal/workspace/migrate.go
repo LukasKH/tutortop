@@ -68,9 +68,9 @@ func cleanLegacyPrivate(w *Workspace) {
 		if !e.IsDir() {
 			continue
 		}
-		_ = os.RemoveAll(w.private("tasks", e.Name(), "reference"))
+		_ = os.RemoveAll(w.private("tasks", e.Name(), "reference")) // a leftover copy only takes disk space
 		if _, err := os.Stat(w.path("tasks", e.Name(), "tests")); err == nil {
-			_ = os.RemoveAll(w.private("tasks", e.Name(), "tests"))
+			_ = os.RemoveAll(w.private("tasks", e.Name(), "tests")) // a leftover copy only takes disk space
 		}
 	}
 }

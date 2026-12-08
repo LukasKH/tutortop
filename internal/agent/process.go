@@ -68,7 +68,7 @@ func startProcess(ctx context.Context, cwd, binary string, env []string, args ..
 	}
 	go func() {
 		p.err = cmd.Wait()
-		_ = w.CloseWithError(cmp.Or(p.err, io.EOF))
+		_ = w.CloseWithError(cmp.Or(p.err, io.EOF)) // never fails for a pipe writer
 		cancel()
 		close(p.done)
 	}()
@@ -88,8 +88,8 @@ func (p *process) Closed() bool {
 // hold the app's lock. Closing stdout also frees a write the reader never
 // took, so Wait can't hang on it.
 func (p *process) Close() error {
-	_ = p.stdin.Close()
-	_ = p.stdout.Close()
+	_ = p.stdin.Close()  // the process is stopping; its exit is what's reported
+	_ = p.stdout.Close() // the process is stopping; its exit is what's reported
 	p.cancel()
 	return nil
 }
@@ -139,7 +139,7 @@ func (p *process) abort(err error) error {
 	if p.Closed() {
 		err = p.exitError()
 	}
-	_ = p.Close()
+	_ = p.Close() // err already says what went wrong
 	return err
 }
 

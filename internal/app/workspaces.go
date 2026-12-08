@@ -288,7 +288,7 @@ func (s *WorkspaceService) WriteObjectiveNow(wsID, objectiveID string) error {
 func (s *WorkspaceService) removeCache(id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	_ = s.runner.RemoveCache(ctx, id)
+	_ = s.runner.RemoveCache(ctx, id) // a cache left behind only takes disk space
 }
 
 // warmUp builds the sandbox images of the unfinished workspaces' plans in the
@@ -350,5 +350,5 @@ func (s *WorkspaceService) removeUnusedImages() {
 		tc, _ := sandbox.Builtin(lang)
 		used = append(used, tc)
 	}
-	_ = s.runner.RemoveUnusedImages(context.Background(), used)
+	_ = s.runner.RemoveUnusedImages(context.Background(), used) // unused images only take disk space; the next start tries again
 }

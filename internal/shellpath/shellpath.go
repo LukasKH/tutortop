@@ -25,7 +25,7 @@ const marker = "__TUTORTOP_PATH__"
 // other folders from the current PATH and common install folders.
 func Fix() {
 	home, _ := os.UserHomeDir()
-	_ = os.Setenv("PATH", merge(loginShellPath(os.Getenv("SHELL")), filepath.SplitList(os.Getenv("PATH")), commonDirs(home)))
+	_ = os.Setenv("PATH", merge(loginShellPath(os.Getenv("SHELL")), filepath.SplitList(os.Getenv("PATH")), commonDirs(home))) // fails only for an invalid name; PATH stays as it was
 }
 
 // loginShellPath asks an interactive login shell for its PATH. Shell config

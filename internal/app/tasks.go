@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"log"
 
 	"github.com/LukasKH/tutortop/internal/agent/threads"
 	"github.com/LukasKH/tutortop/internal/events"
@@ -70,7 +71,10 @@ func (s *TaskService) RunTests(wsID, taskID string, files sandbox.Files, submit 
 	if err != nil {
 		return res, err
 	}
-	_ = w.SaveLastRun(taskID, res)
+	if err := w.SaveLastRun(taskID, res); err != nil {
+		// The learner sees this run now; only reopening the task loses it.
+		log.Printf("saving the last run of %s/%s: %v", wsID, taskID, err)
+	}
 	kind := workspace.AttemptRun
 	if submit {
 		kind = workspace.AttemptSubmit

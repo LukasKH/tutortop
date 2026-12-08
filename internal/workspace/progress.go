@@ -223,20 +223,20 @@ func (w *Workspace) stageRemovals(lessons []LessonInfo, tasks []TaskInfo) ([]sta
 func (w *Workspace) removeChats(lessons []LessonInfo, tasks []TaskInfo) {
 	for _, l := range lessons {
 		name := LessonThread(l.ID).String()
-		_ = removeAll(w.path(".tutortop", "chat", name+".jsonl"), w.path(".tutortop", "chat", name))
+		_ = removeAll(w.path(".tutortop", "chat", name+".jsonl"), w.path(".tutortop", "chat", name)) // a stale chat only takes disk space
 	}
 	for _, t := range tasks {
 		name := TaskThread(t.ID).String()
-		_ = removeAll(w.path(".tutortop", "chat", name+".jsonl"), w.path(".tutortop", "chat", name))
+		_ = removeAll(w.path(".tutortop", "chat", name+".jsonl"), w.path(".tutortop", "chat", name)) // a stale chat only takes disk space
 	}
 }
 
 func rollbackMoves(moves []stagedMove) {
 	for i := len(moves) - 1; i >= 0; i-- {
-		_ = os.Rename(moves[i].staged, moves[i].orig)
+		_ = os.Rename(moves[i].staged, moves[i].orig) // best effort: already undoing a failure, which is what's reported
 	}
 	for _, m := range moves {
-		_ = os.Remove(filepath.Dir(m.staged))
+		_ = os.Remove(filepath.Dir(m.staged)) // only an empty staging folder is left behind
 	}
 }
 
@@ -250,7 +250,7 @@ func cleanupStaged(moves []stagedMove) error {
 		}
 	}
 	for d := range dirs {
-		_ = os.Remove(d)
+		_ = os.Remove(d) // fails for a folder that isn't empty, which stays
 	}
 	return firstErr
 }
