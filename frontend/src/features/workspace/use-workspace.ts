@@ -1,5 +1,5 @@
 import { createContext, use, useCallback, useEffect, useReducer } from "react";
-import { ChatService, GitHubService, WorkspaceService, AppEvents, errorText, useEvent, type ChatItem } from "@/lib/api";
+import { ChatService, GitHubService, WorkspaceService, AppEvents, errorText, useEvent, type ChatItem, type Questions } from "@/lib/api";
 import type { UseOpenItemResult } from "@/features/workspace/use-open-item";
 import { initialWorkspace, isBusy, reduceWorkspace, tutorBusy, writingObjectives } from "@/features/workspace/workspace-state";
 
@@ -37,8 +37,8 @@ export function useWorkspace(id: string) {
   useEvent(AppEvents.TaskPublished, ({ workspace }) => workspace === id && refresh());
   useEvent(AppEvents.LessonPublished, ({ workspace }) => workspace === id && refresh());
 
-  useEvent(AppEvents.ThreadBusy, ({ workspace, thread, busy, seq }) => {
-    if (workspace === id) dispatch({ type: "busy", thread, busy, seq });
+  useEvent(AppEvents.ThreadBusy, (busy) => {
+    if (busy.workspace === id) dispatch({ type: "busy", busy });
   });
   useEvent(AppEvents.CheckStatus, ({ workspace, check, seq }) => {
     if (workspace === id) dispatch({ type: "check", check, seq });
@@ -46,11 +46,12 @@ export function useWorkspace(id: string) {
   // Chats' messages are kept by use-chat-threads.ts. A writer has no chat: the
   // screen shows only why it failed, kept here by objective so a writer
   // starting again can clear it (reduceWorkspace).
-  useEvent(AppEvents.ChatMessage, ({ workspace, item }) => {
-    if (workspace === id) dispatch({ type: "chat", item });
+  useEvent(AppEvents.ChatMessage, ({ workspace, item, kind, objective }) => {
+    if (workspace === id) dispatch({ type: "chat", item, kind, objective });
   });
-  useEvent(AppEvents.QuestionsAsked, ({ workspace, questions }) => {
-    if (workspace === id) dispatch({ type: "questions", questions });
+  // The backend fills a form's lists (app.fillLists, Agents.SetQuestions).
+  useEvent(AppEvents.QuestionsChanged, ({ workspace, questions, seq }) => {
+    if (workspace === id) dispatch({ type: "questions", questions: questions as Questions | null, seq });
   });
 
   async function answerQuestions(answers: Record<string, string>, extra = "") {

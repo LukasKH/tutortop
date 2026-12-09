@@ -38,22 +38,13 @@ export interface DeviceCode {
 }
 
 /**
- * Plan is a Copilot plan and its allowance of suggestions.
+ * InstallEvent is the payload of Installed.
  */
-export interface Plan {
+export interface InstallEvent {
     /**
-     * "Copilot Free", "Copilot Pro"
+     * why it failed; "" if it worked
      */
-    "name": string;
-
-    /**
-     * Unlimited plans have no allowance. Otherwise Used of Allowance
-     * suggestions are spent until ResetDate (RFC 3339); 0 if not known.
-     */
-    "unlimited": boolean;
-    "allowance"?: number;
-    "used"?: number;
-    "resetDate"?: string;
+    "error"?: string;
 }
 
 export interface Position {
@@ -95,15 +86,34 @@ export interface Setup {
     "problem"?: string;
 
     /**
-     * Plan is the signed-in account's plan, or nil until the server says.
+     * Subscription is the signed-in account's Copilot plan, or nil until the server says.
      */
-    "plan"?: Plan | null;
+    "subscription"?: Subscription | null;
 
     /**
      * Update is a newer release's version, which Install would bring; ""
      * when the installed one is the latest, or GitHub couldn't be asked.
      */
     "update"?: string;
+}
+
+/**
+ * Subscription is a Copilot plan and its allowance of suggestions.
+ */
+export interface Subscription {
+    /**
+     * "Copilot Free", "Copilot Pro"
+     */
+    "name": string;
+
+    /**
+     * Unlimited plans have no allowance. Otherwise Used of Allowance
+     * suggestions are spent until ResetDate (RFC 3339); 0 if not known.
+     */
+    "unlimited": boolean;
+    "allowance"?: number;
+    "used"?: number;
+    "resetDate"?: string;
 }
 
 /**

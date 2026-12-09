@@ -52,25 +52,28 @@ func TestNamesStayInsideTheWorkspace(t *testing.T) {
 	}{
 		{"Open", func(bad string) error { _, err := s.Open(bad); return err }},
 		{"Task", func(bad string) error { _, err := w.Task(bad); return err }},
-		{"Job", func(bad string) error { _, err := w.Job(bad, workspace.CheckSubmit); return err }},
+		{"Job", func(bad string) error { _, err := w.Job(bad, workspace.RunSubmit); return err }},
 		{"SaveWork", func(bad string) error { return w.SaveWork(bad, sandbox.Files{"sum.go": ""}) }},
 		{"ResetWork", func(bad string) error { return w.ResetWork(bad) }},
 		{"SaveLastRun", func(bad string) error { return w.SaveLastRun(bad, sandbox.Result{}) }},
 		{"Lesson", func(bad string) error { _, err := w.Lesson(bad); return err }},
-		{"Chat", func(bad string) error { _, err := w.Chat(bad); return err }},
+		{"Chat", func(bad string) error { _, err := w.Chat(workspace.TaskThread(bad)); return err }},
 		{"AppendChat", func(bad string) error {
 			return w.AppendChat(workspace.ChatItem{Thread: bad, Role: workspace.RoleUser})
 		}},
 		{"ParseThread", func(bad string) error { _, err := workspace.ParseThread(bad); return err }},
 		{"Toolchain", func(bad string) error { _, err := w.Toolchain(bad); return err }},
-		{"SaveChatImage", func(bad string) error { _, err := w.SaveChatImage(bad, []byte("GIF89a")); return err }},
-		{"ChatImage thread", func(bad string) error { _, err := w.ChatImage(bad, "a.png"); return err }},
-		{"ChatImage name", func(bad string) error { _, err := w.ChatImage(workspace.PlanThread.String(), bad); return err }},
+		{"SaveChatImage", func(bad string) error {
+			_, err := w.SaveChatImage(workspace.TaskThread(bad), []byte("GIF89a"))
+			return err
+		}},
+		{"ChatImage thread", func(bad string) error { _, err := w.ChatImage(workspace.TaskThread(bad), "a.png"); return err }},
+		{"ChatImage name", func(bad string) error { _, err := w.ChatImage(workspace.PlanThread, bad); return err }},
 		// A file name joined under the task's starter folder.
 		{"SaveTask", func(bad string) error {
 			spec := taskSpec("a")
 			spec.Starter = sandbox.Files{filepath.Join("..", "..", bad, "escape.go"): ""}
-			_, err := w.SaveTask(spec, "go", sandbox.TestNames{})
+			_, err := w.SaveTaskForGen(spec, "go", sandbox.TestNames{}, 0)
 			return err
 		}},
 	}
@@ -109,7 +112,7 @@ func TestAppendChatAfterDelete(t *testing.T) {
 // from the old agent is dropped.
 func TestResumeIDsFollowTheProvider(t *testing.T) {
 	w := newWorkspace(t) // claude
-	if err := w.SetResumeID("claude", workspace.PlanThread.String(), "c1"); err != nil {
+	if err := w.SetResumeID("claude", workspace.PlanThread, "c1"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := w.UseProvider("claude"); got[workspace.PlanThread.String()] != "c1" {
@@ -118,10 +121,10 @@ func TestResumeIDsFollowTheProvider(t *testing.T) {
 	if got, _ := w.UseProvider("codex"); len(got) != 0 {
 		t.Fatalf("switching kept resume ids: %v", got)
 	}
-	if err := w.SetResumeID("claude", workspace.PlanThread.String(), "late"); err != nil {
+	if err := w.SetResumeID("claude", workspace.PlanThread, "late"); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.SetResumeID("codex", "0001-task", "x1"); err != nil {
+	if err := w.SetResumeID("codex", workspace.TaskThread("0001-task"), "x1"); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := w.UseProvider("codex")
@@ -294,11 +297,16 @@ func TestListSummaryNextFollowsPlanOrder(t *testing.T) {
 }
 
 // Machine-local agent session state lives in gitignored .tutortop/local.json,
-// .gitattributes configures union merge for attempts.jsonl, and EnsureSyncFiles
-// migrates legacy provider/sessions fields out of tracked workspace.json.
+// .gitattributes configures union merge for attempts.jsonl, and linking a
+// workspace for sync migrates legacy provider/sessions fields out of tracked
+// workspace.json.
 func TestSyncFilesKeepLocalStateOutOfGit(t *testing.T) {
+	if !workspace.GitAvailable() {
+		t.Skip("git not installed")
+	}
 	w := newWorkspace(t)
-	if err := w.SetResumeID("claude", workspace.PlanThread.String(), "sess-123"); err != nil {
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	if err := w.SetResumeID("claude", workspace.PlanThread, "sess-123"); err != nil {
 		t.Fatal(err)
 	}
 	w.Commit("After resume id")
@@ -331,8 +339,8 @@ func TestSyncFilesKeepLocalStateOutOfGit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(w.Dir, ".tutortop", "workspace.json"), []byte(legacyJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.EnsureSyncFiles(); err != nil {
-		t.Fatalf("EnsureSyncFiles: %v", err)
+	if err := w.SetOrigin(context.Background(), origin); err != nil {
+		t.Fatalf("SetOrigin: %v", err)
 	}
 	got, err := w.UseProvider("codex")
 	if err != nil {
@@ -368,7 +376,7 @@ func TestSyncFilesKeepLocalStateOutOfGit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(w.Dir, ".gitattributes"), []byte(customAttrs), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.EnsureSyncFiles(); err != nil {
+	if err := w.SetOrigin(context.Background(), origin); err != nil {
 		t.Fatal(err)
 	}
 	attrs, err = os.ReadFile(filepath.Join(w.Dir, ".gitattributes"))
@@ -376,7 +384,7 @@ func TestSyncFilesKeepLocalStateOutOfGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(attrs), "*.png binary") {
-		t.Errorf("EnsureSyncFiles clobbered custom .gitattributes: %q", attrs)
+		t.Errorf("SetOrigin clobbered custom .gitattributes: %q", attrs)
 	}
 }
 
@@ -402,42 +410,15 @@ func TestAttemptsSortedChronologically(t *testing.T) {
 // SyncRemote skips mutating the working tree when canMutate returns false after
 // fetching remote commits, leaving remote changes unapplied until idle.
 func TestSyncRemoteCanMutateSkipsMerge(t *testing.T) {
-	if !workspace.GitAvailable() {
-		t.Skip("git not installed")
-	}
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	if out, err := exec.Command("git", "init", "--bare", "-q", bare).CombinedOutput(); err != nil {
-		t.Fatalf("git init --bare: %s (%v)", out, err)
-	}
-
-	ctx := context.Background()
-	storeA := &workspace.Store{Root: t.TempDir()}
-	wA, err := storeA.Create("Learn Go", "claude")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := wA.SetOrigin(ctx, bare); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
-		t.Fatal(err)
-	}
-
-	storeB := &workspace.Store{Root: t.TempDir()}
-	wB, err := storeB.Clone(ctx, bare, wA.ID, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	wA, wB := twoComputers(t)
 
 	// PC A pushes a new note while PC B has an agent busy (canMutate returns false).
 	if _, err := wA.SaveNotes("remote update"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
-		t.Fatal(err)
-	}
+	synced(t, wA)
 
-	res, err := wB.SyncRemote(ctx, "", func() bool { return false })
+	res, err := wB.SyncRemote(context.Background(), workspace.Credentials{}, func() bool { return false })
 	if err != nil {
 		t.Fatalf("SyncRemote skipped err = %v", err)
 	}
@@ -452,36 +433,13 @@ func TestSyncRemoteCanMutateSkipsMerge(t *testing.T) {
 // PushOnly uploads local work without downloading: when origin moved on since
 // the last sync, git rejects the push and nothing remote lands locally.
 func TestPushOnlyNeverFetches(t *testing.T) {
-	if !workspace.GitAvailable() {
-		t.Skip("git not installed")
-	}
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	if out, err := exec.Command("git", "init", "--bare", "-q", bare).CombinedOutput(); err != nil {
-		t.Fatalf("git init --bare: %s (%v)", out, err)
-	}
-	ctx := context.Background()
-	wA, err := (&workspace.Store{Root: t.TempDir()}).Create("Learn Go", "claude")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := wA.SetOrigin(ctx, bare); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
-		t.Fatal(err)
-	}
-	wB, err := (&workspace.Store{Root: t.TempDir()}).Clone(ctx, bare, wA.ID, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	wA, wB := twoComputers(t)
 
 	// PC A pushes; PC B, which hasn't fetched since, then quits with its own edit.
 	if _, err := wA.SaveNotes("from A"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wA.SyncRemote(ctx, "", nil); err != nil {
-		t.Fatal(err)
-	}
+	synced(t, wA)
 	if _, err := wB.SaveMission("from B"); err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +453,7 @@ func TestPushOnlyNeverFetches(t *testing.T) {
 	}
 	before := trackingRefs()
 
-	if err := wB.PushOnly(ctx, ""); err == nil {
+	if err := wB.PushOnly(context.Background(), workspace.Credentials{}); err == nil {
 		t.Error("PushOnly succeeded although origin moved on; want git to reject the push")
 	}
 	if after := trackingRefs(); after != before {

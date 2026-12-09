@@ -87,9 +87,17 @@ func (s *Service) Setup(ctx context.Context) (Setup, error) {
 	return setup, nil
 }
 
+// Installed tells that installing Copilot's language server has ended.
+const Installed events.Name[InstallEvent] = "copilot:installed"
+
+// InstallEvent is the payload of Installed.
+type InstallEvent struct {
+	Error string `json:"error,omitempty"` // why it failed; "" if it worked
+}
+
 // Install downloads the latest Copilot language server for this computer,
 // about 120 MB, replacing any installed one. When it ends, it emits
-// events.CopilotInstalled too, for a Settings screen opened in the meantime.
+// Installed too, for a Settings screen opened in the meantime.
 func (s *Service) Install(ctx context.Context) (Setup, error) {
 	if err := s.replace(ctx); err != nil {
 		return Setup{}, err
@@ -128,9 +136,9 @@ func (s *Service) FinishSignIn(ctx context.Context) (Setup, error) {
 	if err != nil {
 		return Setup{}, err
 	}
-	// Forget the previous account's plan before signing in, so the new
+	// Forget the previous account's subscription before signing in, so the new
 	// account's, which may come during sign-in, is kept.
-	srv.resetPlan()
+	srv.resetSubscription()
 	if _, err := call[authStatus](ctx, srv, "workspace/executeCommand", cmd); err != nil {
 		return Setup{}, err
 	}
@@ -149,7 +157,7 @@ func (s *Service) SignOut(ctx context.Context) error {
 	if _, err := call[authStatus](ctx, srv, "signOut", struct{}{}); err != nil {
 		return err
 	}
-	srv.resetPlan()
+	srv.resetSubscription()
 	return nil
 }
 
@@ -301,7 +309,7 @@ func (s *Service) running() (*server, error) {
 	return srv, nil
 }
 
-// status asks the running server who is signed in, and their plan.
+// status asks the running server who is signed in, and their subscription.
 func (s *Service) status(ctx context.Context) (Setup, error) {
 	var setup Setup
 	srv, err := s.running()
@@ -314,7 +322,7 @@ func (s *Service) status(ctx context.Context) (Setup, error) {
 	}
 	setup.User, setup.Problem = st.describe()
 	if setup.User != "" && setup.Problem == "" {
-		setup.Plan = srv.awaitPlan(ctx, 2*time.Second)
+		setup.Subscription = srv.awaitSubscription(ctx, 2*time.Second)
 	}
 	return setup, nil
 }
@@ -377,11 +385,11 @@ func (s *Service) replace(ctx context.Context) (err error) {
 		s.mu.Lock()
 		s.installing = false
 		s.mu.Unlock()
-		var done events.Install
+		var done InstallEvent
 		if err != nil {
 			done.Error = err.Error()
 		}
-		events.Emit(events.CopilotInstalled, done)
+		events.Emit(Installed, done)
 	}()
 	if srv != nil {
 		srv.close()
@@ -422,15 +430,15 @@ type Setup struct {
 	// Problem says why a signed-in account gets no suggestions, such as
 	// having no Copilot plan.
 	Problem string `json:"problem,omitempty"`
-	// Plan is the signed-in account's plan, or nil until the server says.
-	Plan *Plan `json:"plan,omitempty"`
+	// Subscription is the signed-in account's Copilot plan, or nil until the server says.
+	Subscription *Subscription `json:"subscription,omitempty"`
 	// Update is a newer release's version, which Install would bring; ""
 	// when the installed one is the latest, or GitHub couldn't be asked.
 	Update string `json:"update,omitempty"`
 }
 
-// Plan is a Copilot plan and its allowance of suggestions.
-type Plan struct {
+// Subscription is a Copilot plan and its allowance of suggestions.
+type Subscription struct {
 	Name string `json:"name"` // "Copilot Free", "Copilot Pro"
 	// Unlimited plans have no allowance. Otherwise Used of Allowance
 	// suggestions are spent until ResetDate (RFC 3339); 0 if not known.

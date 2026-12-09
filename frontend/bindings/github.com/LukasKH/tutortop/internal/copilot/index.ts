@@ -10,9 +10,10 @@ export type {
     Completion,
     CompletionRequest,
     DeviceCode,
-    Plan,
+    InstallEvent,
     Position,
     Range,
     Setup,
+    Subscription,
     Suggestion
 } from "./models.js";

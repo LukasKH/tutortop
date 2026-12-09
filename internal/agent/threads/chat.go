@@ -39,11 +39,15 @@ func (s *ChatService) ServiceShutdown() error {
 
 // Chat returns one thread's chat.
 func (s *ChatService) Chat(wsID, thread string) ([]workspace.ChatItem, error) {
+	t, err := workspace.ParseThread(thread)
+	if err != nil {
+		return nil, err
+	}
 	w, err := s.store.Open(wsID)
 	if err != nil {
 		return nil, err
 	}
-	return w.Chat(thread)
+	return w.Chat(t)
 }
 
 // SendMessage sends the learner's chat message to a thread, by its name
@@ -53,7 +57,7 @@ func (s *ChatService) Chat(wsID, thread string) ([]workspace.ChatItem, error) {
 // adds a [context] block about it. It returns once the message is queued;
 // the reply, or why the agent couldn't answer, arrives in the chat. An error
 // means the message wasn't sent at all.
-func (s *ChatService) SendMessage(wsID, text, thread string, images [][]byte) error {
+func (s *ChatService) SendMessage(wsID, thread, text string, images [][]byte) error {
 	text = strings.TrimSpace(text)
 	if text == "" && len(images) == 0 {
 		return nil
@@ -71,7 +75,7 @@ func (s *ChatService) SendMessage(wsID, text, thread string, images [][]byte) er
 	}
 	var saved []workspace.ChatImage
 	for _, b := range images {
-		img, err := w.SaveChatImage(t.String(), b)
+		img, err := w.SaveChatImage(t, b)
 		if err != nil {
 			return err
 		}
@@ -84,11 +88,15 @@ func (s *ChatService) SendMessage(wsID, text, thread string, images [][]byte) er
 // ChatImage returns a picture attached to a message in a thread, by its name
 // in the message's images, as a data: URL the chat can show.
 func (s *ChatService) ChatImage(wsID, thread, name string) (string, error) {
+	t, err := workspace.ParseThread(thread)
+	if err != nil {
+		return "", err
+	}
 	w, err := s.store.Open(wsID)
 	if err != nil {
 		return "", err
 	}
-	img, err := w.ChatImage(thread, name)
+	img, err := w.ChatImage(t, name)
 	if err != nil {
 		return "", err
 	}
@@ -124,7 +132,7 @@ func (s *ChatService) AnswerQuestions(wsID string, answers map[string]string, ex
 	if extra = strings.TrimSpace(extra); extra != "" {
 		fmt.Fprintf(&b, "\nAnything else:\n%s\n", extra)
 	}
-	if err := w.SetQuestions(nil); err != nil {
+	if err := s.agents.SetQuestions(w, nil); err != nil {
 		return err
 	}
 	s.agents.SupersedeTurn(wsID, t)
@@ -138,7 +146,7 @@ func (s *ChatService) DismissQuestions(wsID string) error {
 	if err != nil {
 		return err
 	}
-	return w.SetQuestions(nil)
+	return s.agents.SetQuestions(w, nil)
 }
 
 // RequestHint records the hint (it counts against mastery) and asks the
@@ -151,7 +159,10 @@ func (s *ChatService) RequestHint(wsID, taskID string, level int) error {
 	if err != nil {
 		return err
 	}
-	_ = w.RecordAttempt(workspace.Attempt{TaskID: taskID, Kind: workspace.AttemptHint, HintLevel: level})
+	// A hint counts against mastery, so it isn't given unless it's recorded.
+	if err := w.RecordAttempt(workspace.Attempt{TaskID: taskID, Kind: workspace.AttemptHint, HintLevel: level}); err != nil {
+		return fmt.Errorf("recording the hint: %w", err)
+	}
 	names := []string{"", "a nudge", "a pointer", "a snippet", "the solution walkthrough"}
 	msg := fmt.Sprintf("Hint level %d (%s), please.", level, names[level])
 	t := workspace.TaskThread(taskID)
@@ -163,4 +174,11 @@ func (s *ChatService) RequestHint(wsID, taskID string, level int) error {
 // notice once the cut-off reply is saved. A writer's thread ("write-" and
 // the objective's id) ends its writer instead, so a stuck one can be
 // stopped and written again.
-func (s *ChatService) StopAgent(wsID, thread string) { s.agents.stop(wsID, thread) }
+func (s *ChatService) StopAgent(wsID, thread string) error {
+	t, err := workspace.ParseThread(thread)
+	if err != nil {
+		return err
+	}
+	s.agents.stop(wsID, t)
+	return nil
+}

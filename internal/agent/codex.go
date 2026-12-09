@@ -53,7 +53,10 @@ func startCodex(ctx context.Context, opts Options, onEvent func(Event)) (Session
 	s := &codexSession{policy: newPolicy(opts), effort: opts.Effort, onEvent: onEvent, filePaths: map[string][]string{}}
 	var err error
 	s.process, s.rpc, err = startCodexServer(ctx, opts.Binary, opts.Cwd, s.notify, s.request,
-		"-c", `default_permissions="tutortop"`, "-c", permissions)
+		"-c", `default_permissions="tutortop"`, "-c", permissions,
+		// The learner's ChatGPT apps and Codex plugins bring MCP tools of
+		// their own (Options.MCPName must be the only server).
+		"-c", "features.apps=false", "-c", "features.plugins=false")
 	if err != nil {
 		return nil, err
 	}
@@ -66,6 +69,30 @@ func startCodex(ctx context.Context, opts Options, onEvent func(Event)) (Session
 		return nil, s.abort(fmt.Errorf("not signed in to Codex: run `%s login` in a terminal, then try again", opts.Binary))
 	}
 
+	config := map[string]any{
+		"mcp_servers." + opts.MCPName: map[string]any{
+			"url":              opts.MCPURL,
+			"tool_timeout_sec": 1800,
+		},
+	}
+	// Codex also loads the MCP servers in the learner's own config, and calls
+	// their read-only tools without asking, so request() can't refuse them.
+	// Unlike Claude (--strict-mcp-config) it has no flag to skip them, so
+	// each is turned off by name.
+	type configResult struct {
+		Config struct {
+			MCPServers map[string]json.RawMessage `json:"mcp_servers"`
+		} `json:"config"`
+	}
+	cfg, err := setupCall[configResult](ctx, s.rpc, "config/read", map[string]any{"cwd": opts.Cwd})
+	if err != nil {
+		return nil, s.abort(fmt.Errorf("reading Codex's MCP servers, to turn off all but Tutortop's: %w", err))
+	}
+	for name := range cfg.Config.MCPServers {
+		if name != opts.MCPName {
+			config["mcp_servers."+name+".enabled"] = false
+		}
+	}
 	params := map[string]any{
 		"cwd": opts.Cwd,
 		// "untrusted" makes Codex ask before running commands or writing
@@ -73,12 +100,7 @@ func startCodex(ctx context.Context, opts Options, onEvent func(Event)) (Session
 		// filesystem limits come from the permission profile above.
 		"approvalPolicy":        "untrusted",
 		"developerInstructions": opts.Instructions,
-		"config": map[string]any{
-			"mcp_servers." + opts.MCPName: map[string]any{
-				"url":              opts.MCPURL,
-				"tool_timeout_sec": 1800,
-			},
-		},
+		"config":                config,
 	}
 	if opts.Model != "" {
 		params["model"] = opts.Model
@@ -171,7 +193,7 @@ func (s *codexSession) interrupt(turnID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, _ = s.rpc.Call[json.RawMessage](ctx, "turn/interrupt", map[string]any{"threadId": s.threadID, "turnId": turnID})
+		_, _ = s.rpc.Call[json.RawMessage](ctx, "turn/interrupt", map[string]any{"threadId": s.threadID, "turnId": turnID}) // if the turn ended meanwhile, there's nothing to interrupt
 	}()
 }
 
@@ -359,7 +381,7 @@ func startCodexServer(ctx context.Context, binary, cwd string,
 	}); err != nil {
 		return nil, nil, proc.abort(err)
 	}
-	_ = rpc.Notify("initialized", nil)
+	_ = rpc.Notify("initialized", nil) // a CLI that exited fails the first request, which reports it
 	return proc, rpc, nil
 }
 
@@ -411,9 +433,9 @@ type codexInfo struct {
 	models  []Model
 }
 
-// codexCheck asks a short-lived `codex app-server` for the account it's
+// codexDiagnose asks a short-lived `codex app-server` for the account it's
 // signed in with, its usage limits and the models it offers.
-func codexCheck(ctx context.Context, binary string) (codexInfo, error) {
+func codexDiagnose(ctx context.Context, binary string) (codexInfo, error) {
 	var info codexInfo
 	err := withCodexServer(ctx, binary, func(ctx context.Context, rpc *rpcConn) error {
 		var err error

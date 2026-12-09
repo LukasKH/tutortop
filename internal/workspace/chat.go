@@ -73,7 +73,8 @@ func (w *Workspace) AppendChat(item ChatItem) error {
 }
 
 // Chat returns one thread's transcript.
-func (w *Workspace) Chat(thread string) ([]ChatItem, error) {
+func (w *Workspace) Chat(t Thread) ([]ChatItem, error) {
+	thread := t.String()
 	if !ValidName(thread) {
 		return nil, fmt.Errorf("invalid chat thread %q", thread)
 	}
@@ -98,7 +99,8 @@ type ChatImage struct {
 
 // SaveChatImage keeps a picture the learner attached in a thread. It must be
 // a PNG, JPEG, GIF or WebP, as its bytes tell, of at most MaxChatImageBytes.
-func (w *Workspace) SaveChatImage(thread string, data []byte) (ChatImage, error) {
+func (w *Workspace) SaveChatImage(t Thread, data []byte) (ChatImage, error) {
+	thread := t.String()
 	if !ValidName(thread) {
 		return ChatImage{}, fmt.Errorf("invalid chat thread %q", thread)
 	}
@@ -123,7 +125,8 @@ func (w *Workspace) SaveChatImage(thread string, data []byte) (ChatImage, error)
 }
 
 // ChatImage returns a picture attached in a thread, by its name.
-func (w *Workspace) ChatImage(thread, name string) (ChatImage, error) {
+func (w *Workspace) ChatImage(t Thread, name string) (ChatImage, error) {
+	thread := t.String()
 	mimeType := chatImageTypes[filepath.Ext(name)]
 	if !ValidName(thread) || !ValidName(name) || mimeType == "" {
 		return ChatImage{}, fmt.Errorf("invalid chat image %q in %q", name, thread)

@@ -309,6 +309,7 @@ func (s *claudeSession) deliverResult(r claudeResult) {
 func (s *claudeSession) deliverControlResponse(r claudeControlResponse) {
 	s.mu.Lock()
 	ch := s.pending[r.RequestID]
+	delete(s.pending, r.RequestID)
 	s.mu.Unlock()
 	if ch != nil {
 		ch <- r

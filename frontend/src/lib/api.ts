@@ -8,62 +8,76 @@ import * as settings from "@bindings/github.com/LukasKH/tutortop/internal/settin
 import * as copilot from "@bindings/github.com/LukasKH/tutortop/internal/copilot";
 import * as github from "@bindings/github.com/LukasKH/tutortop/internal/github";
 import * as update from "@bindings/github.com/LukasKH/tutortop/internal/update";
-import type { Feedback, WorkspaceSnapshot } from "@bindings/github.com/LukasKH/tutortop/internal/app";
+import type { Feedback, WorkspaceSnapshot as SnapshotWithNulls } from "@bindings/github.com/LukasKH/tutortop/internal/app";
 import type { AgentSetup, Environment, Prefs, ProviderStatus } from "@bindings/github.com/LukasKH/tutortop/internal/settings";
-import type { Completion, DeviceCode, Plan, Setup, Suggestion } from "@bindings/github.com/LukasKH/tutortop/internal/copilot";
-import type { Account, DeviceCode as GitHubDeviceCode, RemoteWorkspace, WorkspaceStatus } from "@bindings/github.com/LukasKH/tutortop/internal/github";
-import type { State } from "@bindings/github.com/LukasKH/tutortop/internal/update";
-import type { SandboxCheck, Sync, Working } from "@bindings/github.com/LukasKH/tutortop/internal/events";
-import type { Check, Limit, Model } from "@bindings/github.com/LukasKH/tutortop/internal/agent";
+import type { Completion, DeviceCode, Setup, Subscription, Suggestion } from "@bindings/github.com/LukasKH/tutortop/internal/copilot";
 import type {
-  Activity,
-  ChatItem,
-  Curriculum,
-  LessonDetail,
-  LessonStatus,
-  Objective,
-  Progress,
-  Question,
-  Questions,
-  QuizResult,
-  Source,
-  Summary,
-  TaskDetail,
-  TaskStatus,
-} from "@bindings/github.com/LukasKH/tutortop/internal/workspace";
+  Account,
+  DeviceCode as GitHubDeviceCode,
+  RemoteWorkspace,
+  SyncEvent,
+  WorkspaceStatus,
+} from "@bindings/github.com/LukasKH/tutortop/internal/github";
+import type { State } from "@bindings/github.com/LukasKH/tutortop/internal/update";
+import type { Busy, Working } from "@bindings/github.com/LukasKH/tutortop/internal/agent/threads";
+import type { SandboxCheck } from "@bindings/github.com/LukasKH/tutortop/internal/mcp";
+import type { Diagnosis, Limit, Model } from "@bindings/github.com/LukasKH/tutortop/internal/agent";
+import type { Activity, ChatItem, LessonDetail, QuizResult, Source, Summary, TaskDetail } from "@bindings/github.com/LukasKH/tutortop/internal/workspace";
+import type * as workspace from "@bindings/github.com/LukasKH/tutortop/internal/workspace";
 import type { Result, TestResult } from "@bindings/github.com/LukasKH/tutortop/internal/sandbox";
 
 // The backend's enums, compared against instead of their string values.
 export { FeedbackChip } from "@bindings/github.com/LukasKH/tutortop/internal/app";
-export { ChatMark, ChatRole, ChatStatus, ConflictChoice, ObjectiveStatus, TaskShape, TaskSize } from "@bindings/github.com/LukasKH/tutortop/internal/workspace";
-export { CheckKind } from "@bindings/github.com/LukasKH/tutortop/internal/events";
+export { ProviderID } from "@bindings/github.com/LukasKH/tutortop/internal/agent";
+export {
+  ChatMark,
+  ChatRole,
+  ChatStatus,
+  ConflictChoice,
+  ObjectiveStatus,
+  TaskShape,
+  TaskSize,
+  ThreadKind,
+} from "@bindings/github.com/LukasKH/tutortop/internal/workspace";
+export { CheckKind } from "@bindings/github.com/LukasKH/tutortop/internal/mcp";
 export { SyncState } from "@bindings/github.com/LukasKH/tutortop/internal/github";
 export { Status } from "@bindings/github.com/LukasKH/tutortop/internal/sandbox";
 export { SyncMode } from "@bindings/github.com/LukasKH/tutortop/internal/settings";
 export { Phase } from "@bindings/github.com/LukasKH/tutortop/internal/update";
 
+/**
+ * T with its lists never null. The generated types allow null for every Go
+ * slice, but the backend fills a workspace snapshot's lists
+ * (app.WorkspaceSnapshot, fillLists), so the types that come from it say so.
+ */
+type Filled<T> = T extends (infer E)[] ? Filled<E>[] : T extends object ? { [K in keyof T]: FilledField<T[K]> } : T;
+type FilledField<F> = [F] extends [(infer E)[] | null] ? Filled<E>[] : [F] extends [(infer E)[] | null | undefined] ? Filled<E>[] | undefined : Filled<F>;
+
+export type WorkspaceSnapshot = Filled<SnapshotWithNulls>;
+export type Curriculum = Filled<workspace.Curriculum>;
+export type Objective = Filled<workspace.Objective>;
+export type Progress = Filled<workspace.Progress>;
+export type Questions = Filled<workspace.Questions>;
+export type Question = Filled<workspace.Question>;
+export type TaskStatus = Filled<workspace.TaskStatus>;
+export type LessonStatus = Filled<workspace.LessonStatus>;
+
 export type {
   Account,
   Activity,
   AgentSetup,
+  Busy,
   ChatItem,
-  Check,
   Completion,
-  Curriculum,
   DeviceCode,
+  Diagnosis,
   Environment,
   Feedback,
   GitHubDeviceCode,
   LessonDetail,
-  LessonStatus,
   Limit,
   Model,
-  Objective,
-  Plan,
-  Progress,
   ProviderStatus,
-  Question,
-  Questions,
   QuizResult,
   RemoteWorkspace,
   Result,
@@ -72,14 +86,13 @@ export type {
   Setup,
   Source,
   State,
+  Subscription,
   Suggestion,
   Summary,
-  Sync,
+  SyncEvent,
   TaskDetail,
-  TaskStatus,
   TestResult,
   Working,
-  WorkspaceSnapshot,
   WorkspaceStatus,
 };
 
@@ -91,7 +104,7 @@ export const WorkspaceService = {
   ...app.WorkspaceService,
   ListWorkspaces: patiently(app.WorkspaceService.ListWorkspaces),
   Activity: patiently(app.WorkspaceService.Activity),
-  Workspace: patiently(app.WorkspaceService.Workspace),
+  Workspace: patiently(app.WorkspaceService.Workspace) as (wsID: string) => Promise<WorkspaceSnapshot>,
 };
 
 export const TaskService = {
@@ -115,7 +128,7 @@ export const SettingsService = {
   Load: patiently(settings.Service.Load),
   Models: patiently(settings.Service.Models),
   Environment: patiently(settings.Service.Environment),
-  Check: patiently(settings.Service.Check),
+  Diagnose: patiently(settings.Service.Diagnose),
 };
 
 export { Service as EditorService } from "@bindings/github.com/LukasKH/tutortop/internal/editor";

@@ -155,11 +155,6 @@ func (w *Workspace) ValidateLesson(spec LessonSpec) error {
 	return p.err("lesson")
 }
 
-// SaveLesson stores a validated lesson.
-func (w *Workspace) SaveLesson(spec LessonSpec) (LessonInfo, error) {
-	return w.SaveLessonForGen(spec, 0)
-}
-
 // SaveLessonForGen stores a validated lesson if gen is 0 or matches the
 // workspace's current writer generation, rejecting saves from stopped writers.
 func (w *Workspace) SaveLessonForGen(spec LessonSpec, gen uint64) (LessonInfo, error) {

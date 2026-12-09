@@ -62,7 +62,7 @@ func TestSaveTask(t *testing.T) {
 	first := addTask(t, w, "a")
 	spec := taskSpec("a")
 	spec.Title = "Sum, again!"
-	second, err := w.SaveTask(spec, "go", sandbox.TestNames{Visible: []string{"TestSum"}, Hidden: []string{"TestA", "TestB"}})
+	second, err := w.SaveTaskForGen(spec, "go", sandbox.TestNames{Visible: []string{"TestSum"}, Hidden: []string{"TestA", "TestB"}}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,14 +100,14 @@ func TestSaveTask(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	run, err := w.Job(second.ID, workspace.CheckVisible)
+	run, err := w.Job(second.ID, workspace.RunVisible)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if run.Tests["sum_test.go"] != spec.Tests["sum_test.go"] || len(run.HiddenTests) != 0 || len(run.Names.Hidden) != 2 {
 		t.Errorf("run job: tests %v, hidden %v, names %+v", run.Tests, run.HiddenTests, run.Names)
 	}
-	sub, err := w.Job(second.ID, workspace.CheckSubmit)
+	sub, err := w.Job(second.ID, workspace.RunSubmit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,15 +134,15 @@ func TestSaveWork(t *testing.T) {
 	if err := w.SaveWork(task.ID, sandbox.Files{"sum.go": solved}); err != nil {
 		t.Fatal(err)
 	}
-	if work, _ := w.Work(task.ID); work["sum.go"] != solved || len(work) != 1 {
-		t.Errorf("work %v", work)
+	if d, _ := w.Task(task.ID); d.Work["sum.go"] != solved || len(d.Work) != 1 {
+		t.Errorf("work %v", d.Work)
 	}
 
 	if err := w.ResetWork(task.ID); err != nil {
 		t.Fatal(err)
 	}
-	if work, _ := w.Work(task.ID); work["sum.go"] != taskSpec("a").Starter["sum.go"] {
-		t.Errorf("reset work %v, want the starter", work)
+	if d, _ := w.Task(task.ID); d.Work["sum.go"] != taskSpec("a").Starter["sum.go"] {
+		t.Errorf("reset work %v, want the starter", d.Work)
 	}
 }
 

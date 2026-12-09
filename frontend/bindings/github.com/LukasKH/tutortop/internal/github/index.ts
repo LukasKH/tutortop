@@ -14,5 +14,6 @@ export type {
     Account,
     DeviceCode,
     RemoteWorkspace,
+    SyncEvent,
     WorkspaceStatus
 } from "./models.js";

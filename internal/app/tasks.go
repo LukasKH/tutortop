@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"log"
 
 	"github.com/LukasKH/tutortop/internal/agent/threads"
 	"github.com/LukasKH/tutortop/internal/events"
@@ -58,9 +59,9 @@ func (s *TaskService) RunTests(wsID, taskID string, files sandbox.Files, submit 
 	if err := w.SaveWork(taskID, files); err != nil {
 		return sandbox.Result{}, err
 	}
-	mode := workspace.CheckVisible
+	mode := workspace.RunVisible
 	if submit {
-		mode = workspace.CheckSubmit
+		mode = workspace.RunSubmit
 	}
 	job, err := w.Job(taskID, mode)
 	if err != nil {
@@ -70,14 +71,20 @@ func (s *TaskService) RunTests(wsID, taskID string, files sandbox.Files, submit 
 	if err != nil {
 		return res, err
 	}
-	_ = w.SaveLastRun(taskID, res)
+	if err := w.SaveLastRun(taskID, res); err != nil {
+		// The learner sees this run now; only reopening the task loses it.
+		log.Printf("saving the last run of %s/%s: %v", wsID, taskID, err)
+	}
 	kind := workspace.AttemptRun
 	if submit {
 		kind = workspace.AttemptSubmit
 	}
 	p, t := res.Counts()
 	firstPass := submit && res.Status == sandbox.StatusPassed && !w.TaskPassed(taskID)
-	_ = w.RecordAttempt(workspace.Attempt{TaskID: taskID, Kind: kind, Status: res.Status, Passed: p, Total: t})
+	// Unrecorded, a pass isn't progress, so it isn't announced either.
+	if err := w.RecordAttempt(workspace.Attempt{TaskID: taskID, Kind: kind, Status: res.Status, Passed: p, Total: t}); err != nil {
+		return res, fmt.Errorf("recording the result: %w", err)
+	}
 	events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: wsID})
 	if firstPass {
 		s.announcePass(w, taskID, p, t)

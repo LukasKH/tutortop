@@ -75,6 +75,55 @@ linters:
           deny:
             - pkg: os/exec
               desc: run learner and tutor code in the sandbox (internal/sandbox)
+        # docs/architecture.md, "Packages": imports point down the layers.
+        # A call that must run up goes through a hook set at wiring time.
+        nothing-imports-app:
+          files: ["**/internal/**", "!**/internal/app/**"]
+          deny:
+            - pkg: github.com/LukasKH/tutortop/internal/app
+              desc: internal/app wires the app together; nothing below it imports it
+        events-is-a-leaf:
+          files: ["**/internal/events/**"]
+          deny:
+            - pkg: github.com/LukasKH/tutortop/internal
+              desc: internal/events is the event bus only; each package owns its own event names and payloads
+        mcp-below-the-agents:
+          files: ["**/internal/mcp/**", "!$test"]
+          deny:
+            - pkg: github.com/LukasKH/tutortop/internal/agent
+              desc: mcp calls a thread's agent back through mcp.Checks, so it can serve any agent
+        workspace-below-agents-and-events:
+          files: ["**/internal/workspace/**", "!$test"]
+          deny:
+            - pkg: github.com/LukasKH/tutortop/internal/events
+              desc: workspace reports changes through Store.OnChange; callers emit the events
+            - pkg: github.com/LukasKH/tutortop/internal/mcp
+              desc: workspace sits below the MCP tools that write to it
+            - pkg: github.com/LukasKH/tutortop/internal/agent
+              desc: workspace sits below the agents that use it
+        sandbox-and-agent-on-helpers-only:
+          files: ["**/internal/sandbox/**", "**/internal/agent/**", "!**/internal/agent/threads/**", "!$test"]
+          deny:
+            - pkg: github.com/LukasKH/tutortop/internal/agent
+              desc: sandbox and agent import only the leaf helpers (decode, text, atomicfile, subproc, shellpath)
+            - pkg: github.com/LukasKH/tutortop/internal/sandbox
+              desc: sandbox and agent import only the leaf helpers (decode, text, atomicfile, subproc, shellpath)
+            - pkg: github.com/LukasKH/tutortop/internal/workspace
+              desc: sandbox and agent import only the leaf helpers (decode, text, atomicfile, subproc, shellpath)
+            - pkg: github.com/LukasKH/tutortop/internal/settings
+              desc: sandbox and agent import only the leaf helpers (decode, text, atomicfile, subproc, shellpath)
+            - pkg: github.com/LukasKH/tutortop/internal/events
+              desc: sandbox and agent import only the leaf helpers (decode, text, atomicfile, subproc, shellpath)
+            - pkg: github.com/LukasKH/tutortop/internal/mcp
+              desc: sandbox and agent import only the leaf helpers (decode, text, atomicfile, subproc, shellpath)
+            - pkg: github.com/LukasKH/tutortop/internal/editor
+              desc: sandbox and agent import only the leaf helpers (decode, text, atomicfile, subproc, shellpath)
+            - pkg: github.com/LukasKH/tutortop/internal/github
+              desc: sandbox and agent import only the leaf helpers (decode, text, atomicfile, subproc, shellpath)
+            - pkg: github.com/LukasKH/tutortop/internal/copilot
+              desc: sandbox and agent import only the leaf helpers (decode, text, atomicfile, subproc, shellpath)
+            - pkg: github.com/LukasKH/tutortop/internal/update
+              desc: sandbox and agent import only the leaf helpers (decode, text, atomicfile, subproc, shellpath)
         wails-only-in-main:
           # Wails links GTK and WebKitGTK on Linux under CGO; keeping it in
           # main.go lets internal packages lint and test with -race without them.

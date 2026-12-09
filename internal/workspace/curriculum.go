@@ -13,8 +13,8 @@ import (
 // Curriculum is the plan: an ordered list of modules, each with objectives.
 // It holds no progress; that is derived from attempts, so the agent can't fake it.
 type Curriculum struct {
-	Revision     int          `yaml:"revision" json:"revision,omitempty" jsonschema:"set by the app; leave out"`
-	Language     string       `yaml:"language" json:"language" jsonschema:"default task language: go, python or a set_toolchain id"`
+	Revision     int          `yaml:"revision" json:"revision,omitempty"`
+	Language     string       `yaml:"language" json:"language"`
 	TaskDefaults TaskDefaults `yaml:"task_defaults" json:"taskDefaults,omitempty"`
 	Modules      []Module     `yaml:"modules" json:"modules"`
 }
@@ -65,7 +65,7 @@ func (c *Curriculum) ModuleOf(objectiveID string) (Module, bool) {
 func (c *Curriculum) validate(w *Workspace) error {
 	var p problems
 
-	if err := w.CheckLanguage(c.Language); err != nil {
+	if _, err := w.Toolchain(c.Language); err != nil {
 		p.addf("language: %v", err)
 	}
 	c.TaskDefaults.validate(&p)
@@ -114,7 +114,7 @@ func (w *Workspace) ApproveProposal() (*Curriculum, error) {
 	if err := writeYAML(w.path("curriculum.yaml"), p); err != nil {
 		return nil, err
 	}
-	_ = os.Remove(w.path(".tutortop", "proposal.yaml"))
+	_ = os.Remove(w.path(".tutortop", "proposal.yaml")) // left behind, the approved plan shows as proposed again until rejected
 	w.commit(fmt.Sprintf("Curriculum revision %d", p.Revision))
 	return p, nil
 }
@@ -277,7 +277,7 @@ func (o *Objective) validate(p *problems, seen map[string]bool, w *Workspace) {
 	if o.Language == "" {
 		return
 	}
-	if err := w.CheckLanguage(o.Language); err != nil {
+	if _, err := w.Toolchain(o.Language); err != nil {
 		p.addf("objective %q: %v", o.ID, err)
 	}
 }

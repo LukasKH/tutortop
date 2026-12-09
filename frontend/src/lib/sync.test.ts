@@ -54,10 +54,12 @@ describe("lib/sync", () => {
 
     act(() => {
       applySyncEvent({
-        workspace: "learn-go",
-        state: SyncState.StateSynced,
-        repoUrl: "https://github.com/octocat/tutortop-learn-go",
-        conflicts: [],
+        status: {
+          workspaceId: "learn-go",
+          state: SyncState.StateSynced,
+          repoUrl: "https://github.com/octocat/tutortop-learn-go",
+          conflicts: [],
+        },
       });
     });
     expect(result.current.statuses["learn-go"]?.state).toBe(SyncState.StateSynced);
@@ -65,7 +67,7 @@ describe("lib/sync", () => {
 
     mockGitHub.RemoteWorkspaces.mockResolvedValue([remote]);
     act(() => {
-      applySyncEvent({ workspace: "learn-go", deleted: true });
+      applySyncEvent({ deleted: "learn-go" });
     });
     expect(result.current.statuses["learn-go"]).toBeUndefined();
   });
@@ -85,9 +87,11 @@ describe("lib/sync", () => {
 
     // A live conflict event arrives while loadSync() is still in flight.
     applySyncEvent({
-      workspace: "learn-rust",
-      state: SyncState.StateConflict,
-      conflicts: ["NOTES.md"],
+      status: {
+        workspaceId: "learn-rust",
+        state: SyncState.StateConflict,
+        conflicts: ["NOTES.md"],
+      },
     });
 
     // Now the older Statuses() snapshot resolves with StateSyncing.

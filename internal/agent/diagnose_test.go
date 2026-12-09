@@ -10,12 +10,12 @@ import (
 
 // Claude Code's check reads its own words, so these play it with shell
 // scripts that answer --version and `auth status`. Codex and Antigravity
-// answer from a session: see TestCodexCheck and TestAntigravityModels.
-func TestCheck(t *testing.T) {
+// answer from a session: see TestCodexDiagnose and TestAntigravityModels.
+func TestDiagnose(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake CLIs are shell scripts")
 	}
-	claude, _ := Lookup(string(Claude))
+	claude, _ := Lookup(Claude)
 	for _, c := range []struct {
 		name     string
 		provider Provider
@@ -57,7 +57,7 @@ func TestCheck(t *testing.T) {
 			if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+c.script+"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			got := c.provider.Check(t.Context(), bin)
+			got := c.provider.Diagnose(t.Context(), bin)
 			if got.Version != c.version || got.Account != c.account {
 				t.Errorf("version %q, account %q; want %q, %q", got.Version, got.Account, c.version, c.account)
 			}

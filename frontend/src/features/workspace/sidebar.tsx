@@ -36,21 +36,21 @@ export function Sidebar(p: Props) {
   const openItem = nav.view === "item" ? nav.item : null;
   const planOpen = nav.view === "plan";
 
-  const tasks = ws.tasks ?? [];
+  const tasks = ws.tasks;
   const objectives = progress.objectives ?? {};
-  const lessons = ws.lessons ?? [];
+  const lessons = ws.lessons;
   const openObjective = describeItem(ws, openItem).objective?.id;
-  const inPlan = new Set((curriculum?.modules ?? []).flatMap((m) => (m.objectives ?? []).map((o) => o.id)));
+  const inPlan = new Set((curriculum?.modules ?? []).flatMap((m) => m.objectives.map((o) => o.id)));
   const earlier = tasks.filter((t) => !inPlan.has(t.objective));
 
   // The module in focus holds the open objective, else the first unfinished
   // one. Finished modules and those further ahead step back.
   const modules = curriculum?.modules ?? [];
   const isPassed = (id: string) => objectives[id]?.status === ObjectiveStatus.ObjectivePassed;
-  let focus = modules.findIndex((m) => (m.objectives ?? []).some((o) => o.id === openObjective));
-  if (focus === -1) focus = modules.findIndex((m) => !(m.objectives ?? []).every((o) => isPassed(o.id)));
+  let focus = modules.findIndex((m) => m.objectives.some((o) => o.id === openObjective));
+  if (focus === -1) focus = modules.findIndex((m) => !m.objectives.every((o) => isPassed(o.id)));
   // The suggested next objective: the first one not passed, in plan order.
-  const suggested = modules.flatMap((m) => m.objectives ?? []).find((o) => !isPassed(o.id))?.id;
+  const suggested = modules.flatMap((m) => m.objectives).find((o) => !isPassed(o.id))?.id;
 
   return (
     <aside className="flex min-h-0 flex-col border-r bg-background">
@@ -76,7 +76,7 @@ export function Sidebar(p: Props) {
       <nav className="flex flex-1 flex-col gap-4 overflow-auto px-2 py-3" aria-label="Curriculum">
         {!curriculum && <p className="px-2 text-sm text-muted-foreground">{ws.proposal ? "Plan waiting for review." : "No plan yet."}</p>}
         {modules.map((m, i) => {
-          const objs = m.objectives ?? [];
+          const objs = m.objectives;
           const done = objs.filter((o) => isPassed(o.id)).length;
           const place = i === focus ? "focus" : done === objs.length ? "done" : "ahead";
           return (

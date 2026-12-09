@@ -8,7 +8,8 @@ export {
     ConflictChoice,
     ObjectiveStatus,
     TaskShape,
-    TaskSize
+    TaskSize,
+    ThreadKind
 } from "./models.js";
 
 export type {

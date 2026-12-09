@@ -31,10 +31,9 @@ func (t *threadTools) askUser(_ context.Context, _ *mcpsdk.CallToolRequest, in a
 		return nil, nil, errors.New("ask 2-4 questions")
 	}
 	q := workspace.Questions{Thread: t.thread.String(), Intro: in.Intro, Questions: in.Questions}
-	if err := t.w.SetQuestions(&q); err != nil {
+	if err := t.ui.SetQuestions(t.w, &q); err != nil {
 		return nil, nil, err
 	}
-	events.Emit(events.QuestionsAsked, events.Questions{Workspace: t.w.ID, Questions: q})
 	return textResult("The learner can see the questions now. End your turn; the answers will arrive as the next message."), nil, nil
 }
 
@@ -56,20 +55,34 @@ func (t *threadTools) setIcon(_ context.Context, _ *mcpsdk.CallToolRequest, in s
 	return textResult("The workspace shows the " + in.Icon + " icon now."), nil, nil
 }
 
+// CurriculumProposed announces that the plan tutor proposed a curriculum.
+const CurriculumProposed events.Name[events.Workspace] = "curriculum:proposed"
+
 var proposeCurriculumTool = &mcpsdk.Tool{
 	Name:        "propose_curriculum",
 	Description: "Show a curriculum (new or revised) to the learner for approval; never write curriculum.yaml yourself. The app checks that every reference opens. Keep the ids of unchanged objectives so progress carries over. End your turn after calling this.",
 }
 
+type proposeCurriculumInput struct {
+	Language     string                 `json:"language" jsonschema:"default task language: go, python or a set_toolchain id"`
+	TaskDefaults workspace.TaskDefaults `json:"taskDefaults,omitempty"`
+	Modules      []workspace.Module     `json:"modules"`
+}
+
 // proposeCurriculum saves a proposal for the learner to approve. Approving
 // it is the learner's call, in the app, not the agent's.
-func (t *threadTools) proposeCurriculum(ctx context.Context, _ *mcpsdk.CallToolRequest, in workspace.Curriculum) (*mcpsdk.CallToolResult, any, error) {
-	if err := t.links.check(ctx, proposeCurriculumTool, in.URLs()); err != nil {
+func (t *threadTools) proposeCurriculum(ctx context.Context, _ *mcpsdk.CallToolRequest, in proposeCurriculumInput) (*mcpsdk.CallToolResult, any, error) {
+	cur := workspace.Curriculum{
+		Language:     in.Language,
+		TaskDefaults: in.TaskDefaults,
+		Modules:      in.Modules,
+	}
+	if err := t.links.check(ctx, proposeCurriculumTool, cur.URLs()); err != nil {
 		return nil, nil, err
 	}
-	if err := t.w.Propose(in); err != nil {
+	if err := t.w.Propose(cur); err != nil {
 		return nil, nil, fixAndRetry(proposeCurriculumTool, err)
 	}
-	events.Emit(events.CurriculumProposed, events.Workspace{Workspace: t.w.ID})
+	events.Emit(CurriculumProposed, events.Workspace{Workspace: t.w.ID})
 	return textResult("The proposal is shown to the learner. End your turn now. If they approve, the app has writers prepare the first lessons and tasks; if they want changes, you'll get a message."), nil, nil
 }

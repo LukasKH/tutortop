@@ -60,7 +60,7 @@ export function Home({ lastId, onOpen }: Props) {
 
   const list = workspaces ?? [];
   // One workspace is in focus: the last one opened, else the first.
-  const focusId = list.some((w) => w.id === lastId) ? lastId : list[0]?.id;
+  const focusId = list.some((w) => w.id === lastId) ? lastId : list.find((w) => !w.problem)?.id;
 
   const loadWorkspaces = useCallback(() => {
     WorkspaceService.ListWorkspaces()
@@ -204,19 +204,24 @@ export function Home({ lastId, onOpen }: Props) {
           {list.length > 0 && (
             // While a new workspace is being set up, the existing ones step back.
             <div className={cn(CARDS, creating && DIMMED)}>
-              {list.map((w) => (
-                <WorkspaceCard
-                  key={w.id}
-                  ws={w}
-                  focused={w.id === focusId && list.length > 1}
-                  syncStatus={statuses[w.id]}
-                  onOpen={() => onOpen(w.id)}
-                  onDelete={async () => {
-                    await WorkspaceService.DeleteWorkspace(w.id);
-                    setWorkspaces((cur) => (cur ?? []).filter((x) => x.id !== w.id));
-                  }}
-                />
-              ))}
+              {list.map((w) => {
+                const onDelete = async () => {
+                  await WorkspaceService.DeleteWorkspace(w.id);
+                  setWorkspaces((cur) => (cur ?? []).filter((x) => x.id !== w.id));
+                };
+                return w.problem ? (
+                  <UnopenableWorkspaceCard key={w.id} ws={w} onDelete={onDelete} />
+                ) : (
+                  <WorkspaceCard
+                    key={w.id}
+                    ws={w}
+                    focused={w.id === focusId && list.length > 1}
+                    syncStatus={statuses[w.id]}
+                    onOpen={() => onOpen(w.id)}
+                    onDelete={onDelete}
+                  />
+                );
+              })}
             </div>
           )}
 
@@ -344,6 +349,45 @@ function WorkspaceCard({
           <p className="text-muted-foreground">
             {passed} of {total} objectives passed. This can't be undone.
           </p>
+        </ConfirmDialog>
+      )}
+    </div>
+  );
+}
+
+/** A workspace that can't be opened, such as one whose migration failed, with why. */
+function UnopenableWorkspaceCard({ ws, onDelete }: { ws: Summary; onDelete: () => Promise<void> }) {
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <div className={card(false)}>
+      <div className={cn(CARD_BODY, "pb-10")}>
+        <span className={CARD_HEAD}>
+          <span className={CARD_NAME} title={ws.title}>
+            {ws.title}
+          </span>
+          <TriangleAlertIcon size={22} className="mt-1 flex-none text-fail" />
+        </span>
+        <span className="text-sm text-fail">This workspace can't be opened.</span>
+        <span className="text-sm [overflow-wrap:anywhere] text-muted-foreground">{ws.problem}</span>
+      </div>
+      <Button
+        variant="ghost"
+        className="absolute right-2.5 bottom-1.5 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+        onClick={() => setConfirming(true)}
+        title="Delete this workspace"
+      >
+        Delete
+      </Button>
+      {confirming && (
+        <ConfirmDialog
+          title={`Delete “${ws.title}”?`}
+          confirmLabel="Delete workspace"
+          pendingLabel="Deleting…"
+          onConfirm={onDelete}
+          onCancel={() => setConfirming(false)}
+        >
+          <p>This removes everything in it on this computer: your code, mission, notes, lessons, learning records, chats and progress.</p>
+          <p className="text-muted-foreground">This can't be undone.</p>
         </ConfirmDialog>
       )}
     </div>

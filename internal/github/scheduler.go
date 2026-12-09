@@ -28,15 +28,13 @@ const (
 	syncInactivity                 // an edit: sync once the learner pauses
 )
 
-// Start launches startup sync and the background idle-pull loop. Defined as a
-// package function (not a method on Service) so Wails does not bind it as a
-// frontend RPC.
-func Start(s *Service) {
+// Start launches startup sync and the background idle-pull loop.
+func (s *Syncer) Start() {
 	s.sched.goRun(func() {
 		ctx, cancel := context.WithTimeout(s.sched.runCtx, 2*time.Minute)
 		defer cancel()
 		s.auth.validate(ctx)
-		if err := s.SyncAll(ctx); err != nil && !errors.Is(err, ErrNotSignedIn) {
+		if err := s.syncAll(ctx); err != nil && !errors.Is(err, ErrNotSignedIn) {
 			log.Printf("startup github sync: %v", err)
 		}
 	})
@@ -44,7 +42,7 @@ func Start(s *Service) {
 }
 
 // HandleWorkspaceChange reacts to workspace.Store.OnChange notifications.
-func HandleWorkspaceChange(s *Service, wsID string, kind workspace.ChangeKind) {
+func (s *Syncer) HandleWorkspaceChange(wsID string, kind workspace.ChangeKind) {
 	switch kind {
 	case workspace.ChangeCommitted:
 		s.scheduleSync(wsID, syncMilestone)
@@ -57,7 +55,7 @@ func HandleWorkspaceChange(s *Service, wsID string, kind workspace.ChangeKind) {
 
 // NotifyIdle re-triggers any workspace sync that was deferred while a tutor or
 // writer thread was busy.
-func NotifyIdle(s *Service, wsID string) {
+func (s *Syncer) NotifyIdle(wsID string) {
 	if !s.sched.takePendingBusy(wsID) {
 		return
 	}
@@ -66,24 +64,24 @@ func NotifyIdle(s *Service, wsID string) {
 
 // NotifySettingsChanged informs the frontend when SyncMode changes in Settings
 // and kicks off SyncAll when switching into automatic mode.
-func NotifySettingsChanged(s *Service) {
-	events.Emit(events.SyncChanged, events.Sync{})
+func (s *Syncer) NotifySettingsChanged() {
+	events.Emit(SyncChanged, SyncEvent{})
 	if s.settings.Load().SyncMode != settings.SyncAll {
 		return
 	}
 	s.sched.goRun(func() {
 		ctx, cancel := context.WithTimeout(s.sched.runCtx, 2*time.Minute)
 		defer cancel()
-		if err := s.SyncAll(ctx); err != nil && !errors.Is(err, ErrNotSignedIn) {
+		if err := s.syncAll(ctx); err != nil && !errors.Is(err, ErrNotSignedIn) {
 			log.Printf("github sync after mode switch: %v", err)
 		}
 	})
 }
 
-// ServiceShutdown is called by Wails after agents stop on quit. It waits for
-// background sync goroutines to exit cleanly, then performs a strictly bounded
-// push-only flush of linked workspaces without cloning new repos.
-func (s *Service) ServiceShutdown() error {
+// shutdown stops the background syncs, waits for running ones to end, then
+// pushes the linked workspaces without pulling or cloning, all within
+// shutdownTimeout.
+func (s *Syncer) shutdown() {
 	s.auth.cancelSignIn()
 	s.sched.stop()
 
@@ -93,15 +91,15 @@ func (s *Service) ServiceShutdown() error {
 	// Wait for background goroutines up to shutdownTimeout so quit never hangs
 	// Wails' main thread.
 	if !s.sched.wait(ctx) {
-		return nil
+		return
 	}
 
 	if s.settings.Load().SyncMode == settings.SyncOff || !workspace.GitAvailable() {
-		return nil
+		return
 	}
 	rec, ok := s.auth.token()
 	if !ok {
-		return nil
+		return
 	}
 	flushDone := make(chan struct{})
 	go func() {
@@ -112,10 +110,9 @@ func (s *Service) ServiceShutdown() error {
 	case <-flushDone:
 	case <-ctx.Done():
 	}
-	return nil
 }
 
-func (s *Service) idleLoop() {
+func (s *Syncer) idleLoop() {
 	ticker := time.NewTicker(s.sched.idlePullEvery)
 	defer ticker.Stop()
 	for {
@@ -124,13 +121,13 @@ func (s *Service) idleLoop() {
 			return
 		case <-ticker.C:
 			ctx, cancel := context.WithTimeout(s.sched.runCtx, 2*time.Minute)
-			_ = s.SyncAll(ctx) // individual workspace errors are surfaced via status events
+			_ = s.syncAll(ctx) // individual workspace errors are surfaced via status events
 			cancel()
 		}
 	}
 }
 
-func (s *Service) scheduleSync(wsID string, kind syncKind) {
+func (s *Syncer) scheduleSync(wsID string, kind syncKind) {
 	if s.settings.Load().SyncMode == settings.SyncOff {
 		return
 	}
@@ -139,7 +136,7 @@ func (s *Service) scheduleSync(wsID string, kind syncKind) {
 	})
 }
 
-func (s *Service) syncIfIdle(ctx context.Context, wsID string) {
+func (s *Syncer) syncIfIdle(ctx context.Context, wsID string) {
 	mode := s.settings.Load().SyncMode
 	if mode == settings.SyncOff || !workspace.GitAvailable() {
 		return
@@ -159,7 +156,7 @@ func (s *Service) syncIfIdle(ctx context.Context, wsID string) {
 	_, _ = s.syncWorkspace(ctx, w, rec, mode, backgroundSync) // status event reports any failure
 }
 
-func (s *Service) flushOnShutdown(ctx context.Context, rec tokenRecord) {
+func (s *Syncer) flushOnShutdown(ctx context.Context, rec tokenRecord) {
 	list, err := s.store.List()
 	if err != nil {
 		return
@@ -179,7 +176,7 @@ func (s *Service) flushOnShutdown(ctx context.Context, rec tokenRecord) {
 				log.Printf("shutdown github flush %s: %v", id, err)
 				return
 			}
-			if err := w.PushOnly(ctx, rec.Token); err != nil {
+			if err := w.PushOnly(ctx, s.gitCredentials(rec.Token)); err != nil {
 				log.Printf("shutdown github flush %s: %v", id, err)
 			}
 		})
@@ -187,7 +184,7 @@ func (s *Service) flushOnShutdown(ctx context.Context, rec tokenRecord) {
 	wg.Wait()
 }
 
-func (s *Service) onWorkspaceDeleted(wsID string) {
+func (s *Syncer) onWorkspaceDeleted(wsID string) {
 	var origin string
 	if w, err := s.store.Open(wsID); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -203,7 +200,7 @@ func (s *Service) onWorkspaceDeleted(wsID string) {
 	if repo := cmp.Or(s.api.repoFullName(origin), repoHTMLFullName(prev.RepoURL)); repo != "" {
 		_ = s.deleted.add(repo) // best effort; prevents immediate SyncAll resurrection
 	}
-	events.Emit(events.SyncChanged, events.Sync{Workspace: wsID, Deleted: true})
+	events.Emit(SyncChanged, SyncEvent{Deleted: wsID})
 }
 
 // pendingSync is a scheduled background sync waiting on its timer.

@@ -110,7 +110,7 @@ func (j *journey) writeObjectives(t *testing.T) {
 	if len(st.Lessons) != 1 || len(st.Tasks) != 1 {
 		t.Fatalf("published %d lessons and %d tasks, want 1 of each", len(st.Lessons), len(st.Tasks))
 	}
-	// The app numbers revisions; journeyPlan's own number is ignored.
+	// The app numbers revisions when approving a proposal.
 	if st.Curriculum == nil || st.Curriculum.Revision != 1 {
 		t.Fatalf("approved plan %+v, want revision 1", st.Curriculum)
 	}
@@ -144,7 +144,7 @@ func (j *journey) publish(t *testing.T, thread workspace.Thread, writer *turn) {
 // asks back with a form. The answers go to that tutor, not the plan's.
 func (j *journey) askTaskTutor(t *testing.T) {
 	thread := workspace.TaskThread(idle(t, j.a, j.id).Tasks[0].ID)
-	if err := j.a.Chat.SendMessage(j.id, "I'm stuck.", thread.String(), nil); err != nil {
+	if err := j.a.Chat.SendMessage(j.id, thread.String(), "I'm stuck.", nil); err != nil {
 		t.Fatal(err)
 	}
 	ask := j.tutor.next(t, j.a, j.w, thread)
@@ -234,7 +234,7 @@ func (j *journey) restart(t *testing.T) {
 	if fx := words[d.Language]; d.Work[fx.file] != fx.reference[fx.file] {
 		t.Fatalf("the learner's code wasn't kept: %v", d.Work)
 	}
-	if err := j.a.Chat.SendMessage(j.id, "What's next?", workspace.PlanThread.String(), nil); err != nil {
+	if err := j.a.Chat.SendMessage(j.id, workspace.PlanThread.String(), "What's next?", nil); err != nil {
 		t.Fatal(err)
 	}
 	resumed := j.tutor.next(t, j.a, j.w, workspace.PlanThread)
@@ -279,7 +279,7 @@ type tutorCLI struct {
 	started atomic.Int32
 }
 
-func (c *tutorCLI) Start(_ context.Context, _ string, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error) {
+func (c *tutorCLI) Start(_ context.Context, _ agent.ProviderID, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error) {
 	return &tutorSession{
 		cli:     c,
 		id:      fmt.Sprint("session-", c.started.Add(1)),
@@ -452,7 +452,6 @@ type createTaskOutput struct {
 func journeyPlan(ref string) workspace.Curriculum {
 	return workspace.Curriculum{
 		Language: "go",
-		Revision: 7, // the app numbers revisions itself
 		Modules: []workspace.Module{{
 			ID:         "words",
 			Title:      "Words",

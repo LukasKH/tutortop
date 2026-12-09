@@ -19,7 +19,7 @@ import (
 func TestTranscriptShowsWorkingLive(t *testing.T) {
 	w := newTestWorkspace(t)
 	shown := captureWorking(t, w.ID)
-	tr := newTranscript(w, "plan")
+	tr := newTranscript(w, workspace.PlanThread)
 	curriculum := agent.Tool{ID: "t2", Kind: agent.ToolOther, MCPServer: mcp.Name, MCPTool: "propose_curriculum"}
 	running := curriculum
 	running.Status = agent.ToolRunning
@@ -48,7 +48,7 @@ func TestTranscriptShowsWorkingLive(t *testing.T) {
 	}
 	tr.endTurn()
 
-	want := []events.Working{
+	want := []Working{
 		{Thinking: "Reading "},
 		{Thinking: "Reading your notes"},
 		{Thinking: "Reading your notes", Preparing: "Drafting your plan"},
@@ -64,7 +64,7 @@ func TestTranscriptShowsWorkingLive(t *testing.T) {
 	if got := shown(); !reflect.DeepEqual(got, want) {
 		t.Errorf("shown:\n%+v\nwant:\n%+v", got, want)
 	}
-	chat, _ := w.Chat("plan")
+	chat, _ := w.Chat(workspace.PlanThread)
 	if len(chat) != 1 || chat[0].Role != workspace.RoleAssistant || chat[0].Text != "Here it is." {
 		t.Errorf("chat = %+v, want only the reply", chat)
 	}
@@ -74,7 +74,7 @@ func TestTranscriptShowsWorkingLive(t *testing.T) {
 func TestTranscriptKeepsLatestThinking(t *testing.T) {
 	w := newTestWorkspace(t)
 	shown := captureWorking(t, w.ID)
-	tr := newTranscript(w, "plan")
+	tr := newTranscript(w, workspace.PlanThread)
 	tr.handle(agent.Event{Kind: agent.EventThinking, Text: strings.Repeat("a", maxThinking)})
 	tr.handle(agent.Event{Kind: agent.EventThinking, Text: "latest"})
 	got := shown()
@@ -89,7 +89,7 @@ func TestTranscriptKeepsLatestThinking(t *testing.T) {
 // the tutor to recover aren't saved.
 func TestTranscriptSavesOnlyWorkThatHappened(t *testing.T) {
 	w := newTestWorkspace(t)
-	tr := newTranscript(w, "plan")
+	tr := newTranscript(w, workspace.PlanThread)
 	tool := func(tool agent.Tool) { tr.handle(agent.Event{Kind: agent.EventTool, Tool: tool}) }
 
 	tool(agent.Tool{ID: "1", Status: agent.ToolRunning, Kind: agent.ToolEdit, Paths: []string{"MISSION.md"}})
@@ -102,7 +102,7 @@ func TestTranscriptSavesOnlyWorkThatHappened(t *testing.T) {
 	tool(agent.Tool{ID: "4", Status: agent.ToolRunning, Kind: agent.ToolFetch, Title: "Searched the web: iterators"})
 	tr.endTurn()
 
-	chat, err := w.Chat("plan")
+	chat, err := w.Chat(workspace.PlanThread)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestTranscriptSavesOnlyWorkThatHappened(t *testing.T) {
 func TestTranscriptCloseSavesStreamedTextAndIgnoresLateEvents(t *testing.T) {
 	w := newTestWorkspace(t)
 	shown := captureWorking(t, w.ID)
-	tr := newTranscript(w, "plan")
+	tr := newTranscript(w, workspace.PlanThread)
 	tr.handle(agent.Event{Kind: agent.EventThinking, Text: "Thinking"})
 	tr.handle(agent.Event{Kind: agent.EventText, Text: "Partial reply"})
 	tr.handle(agent.Event{Kind: agent.EventThinking, Text: "More"})
@@ -140,7 +140,7 @@ func TestTranscriptCloseSavesStreamedTextAndIgnoresLateEvents(t *testing.T) {
 	tr.handle(agent.Event{Kind: agent.EventThinking, Text: "ignored"})
 	tr.endTurn()
 
-	chat, err := w.Chat("plan")
+	chat, err := w.Chat(workspace.PlanThread)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,19 +155,19 @@ func TestTranscriptCloseSavesStreamedTextAndIgnoresLateEvents(t *testing.T) {
 
 // captureWorking collects the workspace's thread:working events until the
 // test ends.
-func captureWorking(t *testing.T, wsID string) func() []events.Working {
+func captureWorking(t *testing.T, wsID string) func() []Working {
 	t.Helper()
 	var mu sync.Mutex
-	var got []events.Working
+	var got []Working
 	events.SetEmitter(func(name string, data any) {
-		if w, ok := data.(events.Working); ok && name == string(events.ThreadWorking) && w.Workspace == wsID {
+		if w, ok := data.(Working); ok && name == string(ThreadWorking) && w.Workspace == wsID {
 			mu.Lock()
 			got = append(got, w)
 			mu.Unlock()
 		}
 	})
 	t.Cleanup(func() { events.SetEmitter(nil) })
-	return func() []events.Working {
+	return func() []Working {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(got)

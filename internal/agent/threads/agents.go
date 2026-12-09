@@ -7,6 +7,7 @@ package threads
 import (
 	"context"
 	"errors"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,7 +47,7 @@ type Agents struct {
 // a sandbox check, whose image build can take longer, pauses the watchdog.
 const writerIdleLimit = 10 * time.Minute
 
-var _ mcp.Checks = (*Agents)(nil)
+var _ mcp.UI = (*Agents)(nil)
 
 // NewAgents runs thread agents on the agent, model and effort in the
 // settings, opening their CLI sessions with cli. Each thread's tools are
@@ -77,13 +78,13 @@ type Message struct {
 // CLI opens a session with an agent's CLI. InstalledCLI opens the
 // learner's own; tests fake it.
 type CLI interface {
-	Start(ctx context.Context, provider string, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error)
+	Start(ctx context.Context, provider agent.ProviderID, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error)
 }
 
 // InstalledCLI starts the agent CLI installed on the computer.
 type InstalledCLI struct{}
 
-func (InstalledCLI) Start(ctx context.Context, provider string, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error) {
+func (InstalledCLI) Start(ctx context.Context, provider agent.ProviderID, opts agent.Options, onEvent func(agent.Event)) (agent.Session, error) {
 	return agent.Start(ctx, provider, opts, onEvent)
 }
 
@@ -101,34 +102,35 @@ func (ag *Agents) TrySend(w *workspace.Workspace, t workspace.Thread, m Message)
 	return ag.trySend(w, t, m, nil)
 }
 
-// The UI learns which threads are busy, and how writers' sandbox checks go,
-// from both snapshots (State) and events (setPending, StartCheck). All three
-// take the next number from ag.seq under ag.mu, so the numbers order them
-// exactly as they happened: the frontend keeps whichever is newer, and a
-// snapshot read before an event doesn't undo it.
+// The UI learns which threads are busy, how writers' sandbox checks go, and
+// the open questions from both snapshots (State) and events (setPending,
+// StartCheck, SetQuestions). All take the next number from ag.seq under
+// ag.mu, so the numbers order them exactly as they happened: the frontend
+// keeps whichever is newer, and a snapshot read before an event doesn't undo
+// it.
 
-// StartCheck tells the UI a sandbox check has started (mcp.Checks) and
-// returns a Check that reports it finished. A writer's check is kept on its
+// StartCheck tells the UI a sandbox check has started (mcp.UI) and
+// returns a FinishCheck that reports it finished. A writer's check is kept on its
 // threadAgent so the objective's page shows it even after the learner looks
 // away, and goes when the writer does; a finish call from an ended writer is
 // ignored so it can't overwrite a retry's check or watchdog.
-func (ag *Agents) StartCheck(wsID string, c events.SandboxCheck) mcp.Check {
+func (ag *Agents) StartCheck(wsID string, c mcp.SandboxCheck) mcp.FinishCheck {
 	key := threadKey{wsID, c.Thread}
 	c.Running = true
 	ag.mu.Lock()
 	owner := ag.agents[key]
-	if c.Kind == events.CheckTask && owner == nil {
+	if c.Kind == mcp.CheckTask && owner == nil {
 		ag.mu.Unlock()
 		return func(bool) {} // writer already ended
 	}
 	if owner != nil {
 		owner.pauseWatch()
-		if c.Kind == events.CheckTask {
+		if c.Kind == mcp.CheckTask {
 			owner.check = &c
 		}
 	}
 	ag.seq++
-	events.Emit(events.CheckStatus, events.Check{Workspace: wsID, Check: c, Seq: ag.seq})
+	events.Emit(CheckStatus, CheckEvent{Workspace: wsID, Check: c, Seq: ag.seq})
 	ag.mu.Unlock()
 
 	var once sync.Once
@@ -139,41 +141,64 @@ func (ag *Agents) StartCheck(wsID string, c events.SandboxCheck) mcp.Check {
 			ag.mu.Lock()
 			defer ag.mu.Unlock()
 			ta := ag.agents[key]
-			if done.Kind == events.CheckTask && ta != owner {
+			if done.Kind == mcp.CheckTask && ta != owner {
 				return // writer ended or was retried: don't touch the new one
 			}
 			if owner != nil && ta == owner {
 				ta.resumeWatch()
-				if done.Kind == events.CheckTask {
+				if done.Kind == mcp.CheckTask {
 					ta.check = &done
 				}
 			}
 			ag.seq++
-			events.Emit(events.CheckStatus, events.Check{Workspace: wsID, Check: done, Seq: ag.seq})
+			events.Emit(CheckStatus, CheckEvent{Workspace: wsID, Check: done, Seq: ag.seq})
 		})
 	}
 }
 
-// State returns what the workspace's agents are doing: which threads are
-// busy, and the writers' latest sandbox checks by objective. Its seq also
-// orders snapshots among themselves.
-func (ag *Agents) State(wsID string) (busy map[string]bool, checks map[string]events.SandboxCheck, seq uint64) {
-	busy, checks = map[string]bool{}, map[string]events.SandboxCheck{}
+// State is what a workspace's agents are doing, read at one point in the
+// sequence that numbers busy, check and question events.
+type State struct {
+	Busy      map[string]Busy             // the busy threads, by name
+	Checks    map[string]mcp.SandboxCheck // writers' latest sandbox checks, by objective
+	Questions *workspace.Questions        // the open form, or nil
+	Seq       uint64                      // also orders snapshots among themselves
+}
+
+// State returns what w's agents are doing.
+func (ag *Agents) State(w *workspace.Workspace) State {
+	st := State{Busy: map[string]Busy{}, Checks: map[string]mcp.SandboxCheck{}}
 	ag.mu.Lock()
 	defer ag.mu.Unlock()
 	ag.seq++
+	st.Seq = ag.seq
 	for _, ta := range ag.agents {
-		if ta.key.ws != wsID {
+		if ta.key.ws != w.ID {
 			continue
 		}
 		if ta.pending > 0 {
-			busy[ta.key.name] = true
+			st.Busy[ta.key.name] = busyEvent(ta, true, st.Seq)
 		}
 		if ta.check != nil {
-			checks[ta.thread.ID] = *ta.check
+			st.Checks[ta.thread.ID] = *ta.check
 		}
 	}
-	return busy, checks, ag.seq
+	st.Questions = w.PendingQuestions()
+	return st
+}
+
+// SetQuestions saves the form a thread asks the learner, or clears it (nil),
+// and shows it (mcp.UI). Holding ag.mu orders the write with State, so a
+// snapshot read before can't hide new questions, nor bring back answered ones.
+func (ag *Agents) SetQuestions(w *workspace.Workspace, q *workspace.Questions) error {
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	if err := w.SetQuestions(q); err != nil {
+		return err
+	}
+	ag.seq++
+	events.Emit(QuestionsChanged, QuestionsEvent{Workspace: w.ID, Questions: q, Seq: ag.seq})
+	return nil
 }
 
 // IsBusy reports whether any tutor or writer thread is currently working in wsID.
@@ -236,23 +261,6 @@ func (ag *Agents) trySend(w *workspace.Workspace, t workspace.Thread, m Message,
 	return err
 }
 
-// endWriters stops every running writer for wsID, drops their MCP endpoints,
-// and returns the objective IDs that were being written so RewriteAfter can
-// restart requested writes (such as "Write it now") alongside cleared ones.
-func (ag *Agents) endWriters(wsID string) []string {
-	ag.mu.Lock()
-	var stopped []string
-	for key, ta := range ag.agents {
-		if key.ws == wsID && ta.thread.Kind == workspace.WriterKind {
-			stopped = append(stopped, ta.thread.ID)
-			ag.end(ta)
-		}
-	}
-	ag.mu.Unlock()
-	ag.mcp.ForgetWriters(wsID)
-	return stopped
-}
-
 // queue queues a message for a thread's agent, starting the agent if it
 // isn't running. It doesn't wait for the start: the CLI opens in the
 // background, and if it doesn't, one notice is posted in the thread's chat.
@@ -263,8 +271,8 @@ func (ag *Agents) queue(w *workspace.Workspace, t workspace.Thread, msg prompt) 
 	ag.mu.Lock()
 	defer ag.mu.Unlock()
 	ta := ag.agents[key]
-	if ta != nil && ta.pending > 0 && t.Kind == workspace.WriterKind {
-		return nil // already writing its objective
+	if ta != nil && ta.pending > 0 && ta.policy.dropWhileBusy {
+		return nil // already at work on it
 	}
 	// The settings changed since it started: restart it with the new ones.
 	// A busy agent finishes its queue first.
@@ -292,14 +300,14 @@ func (ag *Agents) queue(w *workspace.Workspace, t workspace.Thread, msg prompt) 
 // posts the notice so the queued prompt doesn't run once it opens.
 // A writer has only the one turn, so stop ends it instead, even while its
 // CLI is still opening or doesn't answer an interrupt.
-func (ag *Agents) stop(wsID, thread string) {
+func (ag *Agents) stop(wsID string, t workspace.Thread) {
 	ag.mu.Lock()
-	ta := ag.agents[threadKey{wsID, thread}]
+	ta := ag.agents[threadKey{wsID, t.String()}]
 	if ta == nil {
 		ag.mu.Unlock()
 		return
 	}
-	if ta.thread.Kind == workspace.WriterKind {
+	if ta.policy.endOnStop {
 		ag.end(ta)
 		ag.mu.Unlock()
 		return
@@ -314,8 +322,10 @@ func (ag *Agents) stop(wsID, thread string) {
 		ag.mu.Unlock()
 		return
 	}
-	ag.mu.Unlock()
+	// Set under ag.mu, so finishTurn clears it if the turn ends on its own
+	// and leaves the thread idle before Cancel reaches it.
 	ta.stopped.Store(true)
+	ag.mu.Unlock()
 	ta.cli.Cancel()
 }
 
@@ -334,24 +344,24 @@ func (ag *Agents) start(w *workspace.Workspace, t workspace.Thread, cfg agentCon
 	ta := &threadAgent{
 		key:    threadKey{w.ID, t.String()},
 		thread: t,
+		policy: policyFor(t.Kind),
 		cfg:    cfg,
-		tr:     newTranscript(w, t.String()),
+		tr:     newTranscript(w, t),
 		queue:  make(chan prompt, 32),
 		cancel: cancel,
 		ready:  make(chan struct{}),
 	}
-	if t.Kind == workspace.WriterKind {
+	if ta.policy.writes {
 		ta.idle = ag.writerIdle
 		ta.watchCh = make(chan struct{}, 1)
 	}
 	ag.agents[ta.key] = ta
 	go ag.loop(ctx, w, ta)
-	if t.Kind == workspace.PlanKind {
+	if !ta.policy.evictOnSwitch {
 		return ta
 	}
 	for _, other := range ag.agents {
-		tutor := other.thread.Kind == workspace.TaskKind || other.thread.Kind == workspace.LessonKind
-		if tutor && other != ta && other.key.ws == w.ID && other.pending == 0 {
+		if other.policy.ephemeralChat && other != ta && other.key.ws == w.ID && other.pending == 0 {
 			ag.end(other)
 		}
 	}
@@ -367,7 +377,7 @@ func (ag *Agents) loop(ctx context.Context, w *workspace.Workspace, ta *threadAg
 		ag.mu.Unlock()
 		drainPrompts(ta.queue)
 	}()
-	if ta.thread.Kind == workspace.WriterKind {
+	if ta.policy.writes {
 		// A writer shows busy while it waits, so it isn't started twice.
 		if !ag.held.wait(ctx, w.ID) {
 			return
@@ -430,7 +440,7 @@ func (ag *Agents) runTurn(ctx context.Context, w *workspace.Workspace, ta *threa
 		// After endTurn, so the notice follows the cut-off reply.
 		Post(w, workspace.ChatItem{Thread: ta.key.name, Role: workspace.RoleNotice, Text: "Stopped. Send a message to continue."})
 	}
-	if err == nil && !stopped && ctx.Err() == nil && ta.thread.Kind == workspace.WriterKind {
+	if err == nil && !stopped && ctx.Err() == nil && ta.policy.writes {
 		err = ag.finishWriterTurn(ctx, w, ta)
 	}
 	// Notify onDone before marking the turn idle so gated writers are released
@@ -454,12 +464,10 @@ func (ag *Agents) open(ctx context.Context, w *workspace.Workspace, ta *threadAg
 	}
 	// This also switches the workspace to the agent in the settings, which
 	// forgets the other agent's saved conversations.
-	saved, err := w.UseProvider(ta.cfg.Provider)
+	saved, err := w.UseProvider(string(ta.cfg.Provider))
 	if err != nil {
 		return nil, err
 	}
-	// A writer starts fresh every time, so its conversation isn't kept.
-	resume := ta.thread.Kind != workspace.WriterKind
 	opts := agent.Options{
 		Cwd:          w.Dir,
 		MCPName:      mcp.Name,
@@ -468,16 +476,19 @@ func (ag *Agents) open(ctx context.Context, w *workspace.Workspace, ta *threadAg
 		Binary:       ta.cfg.Binary,
 		Model:        ta.cfg.Model,
 		Effort:       ta.cfg.Effort,
-		Subagents:    usesSubagents(ta.thread.Kind),
+		Subagents:    ta.policy.subagents,
 	}
-	if resume {
+	if ta.policy.resume {
 		opts.ResumeID = saved[ta.key.name]
 	}
 	cli, err := ag.cli.Start(ctx, ta.cfg.Provider, opts, onEvent)
 	// Saved before the first turn, so the id is on disk even if the app
 	// quits during it.
-	if err == nil && resume {
-		_ = w.SetResumeID(ta.cfg.Provider, ta.key.name, cli.ID())
+	if err == nil && ta.policy.resume {
+		if err := w.SetResumeID(string(ta.cfg.Provider), ta.thread, cli.ID()); err != nil {
+			// The session works; only the next start begins a fresh one.
+			log.Printf("saving the session id of %s/%s: %v", w.ID, ta.key.name, err)
+		}
 	}
 	return cli, err
 }
@@ -491,9 +502,9 @@ const (
 
 // finishTurn counts one of an agent's messages as answered, or given up on.
 // The agent ends if its CLI exited, which loses any queued messages, and a
-// writer's ends once it's idle. An ending agent leaves the agents before its
-// thread shows idle, so the next message starts a new one instead of
-// queueing on this one. It reports whether the agent ended.
+// writer's ends once it's idle (endWhenIdle). An ending agent leaves the
+// agents before its thread shows idle, so the next message starts a new one
+// instead of queueing on this one. It reports whether the agent ended.
 func (ag *Agents) finishTurn(ta *threadAgent, state cliState) bool {
 	ag.mu.Lock()
 	defer ag.mu.Unlock()
@@ -501,12 +512,17 @@ func (ag *Agents) finishTurn(ta *threadAgent, state cliState) bool {
 		return true // already ended, and shown idle
 	}
 	n := ta.pending - 1
-	ended := state == cliExited || n == 0 && ta.thread.Kind == workspace.WriterKind
+	ended := state == cliExited || n == 0 && ta.policy.endWhenIdle
 	if ended {
 		n = 0
 		if ag.agents[ta.key] == ta {
 			delete(ag.agents, ta.key)
 		}
+	}
+	if n == 0 {
+		// A stop that came after the last turn finished has nothing left to
+		// stop; kept, it would drop the learner's next message.
+		ta.stopped.Store(false)
 	}
 	ag.setPending(ta, n)
 	return ended
@@ -525,7 +541,7 @@ func (ag *Agents) setPending(ta *threadAgent, n int) {
 		v, _ := ag.busyCount.LoadOrStore(ta.key.ws, &atomic.Int32{})
 		remaining := v.(*atomic.Int32).Add(delta)
 		ag.seq++
-		events.Emit(events.ThreadBusy, events.Busy{Workspace: ta.key.ws, Thread: ta.key.name, Busy: busy, Seq: ag.seq})
+		events.Emit(ThreadBusy, busyEvent(ta, busy, ag.seq))
 		if !busy && remaining <= 0 {
 			if fn := ag.onIdle.Load(); fn != nil {
 				go (*fn)(ta.key.ws)
@@ -534,78 +550,9 @@ func (ag *Agents) setPending(ta *threadAgent, n int) {
 	}
 }
 
-// watchWriter ends a writer that shows no sign of life for ta.idle: no event
-// from its CLI and no running sandbox check.
-func (ag *Agents) watchWriter(ctx context.Context, w *workspace.Workspace, ta *threadAgent) {
-	t := time.NewTimer(ta.idle)
-	defer t.Stop()
-	rearm := func() {
-		if ta.checks.Load() > 0 {
-			t.Stop()
-			return
-		}
-		t.Reset(max(0, ta.idle-ta.idleTime()))
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ta.watchCh:
-			rearm()
-		case <-t.C:
-			if ag.stalled(w, ta) {
-				return
-			}
-			rearm()
-		}
-	}
-}
-
-// stalled ends a writer its watchdog found stuck, and says why in its
-// thread, which the objective's page shows. Posting before end() under ag.mu
-// orders the notice ahead of busy:false so a quick retry clears it cleanly.
-// It reports whether the writer is done (ended now or already gone).
-func (ag *Agents) stalled(w *workspace.Workspace, ta *threadAgent) bool {
-	ag.mu.Lock()
-	defer ag.mu.Unlock()
-	if ag.agents[ta.key] != ta {
-		return true
-	}
-	if ta.checks.Load() > 0 || ta.idleTime() < ta.idle {
-		return false // raced with alive() or a sandbox check
-	}
-	postFailure(w, ta.key.name, "The writer stopped making progress, so it was stopped.")
-	ag.end(ta)
-	return true
-}
-
-// finishWriterTurn verifies that a writer published both parts of its
-// objective. If it published only one part (e.g. the lesson without the
-// exercise), it nudges the same session once to publish the missing part; if
-// anything is still missing afterwards, it posts a failure notice so the UI
-// prompts the learner to retry instead of silently leaving it unwritten.
-func (ag *Agents) finishWriterTurn(ctx context.Context, w *workspace.Workspace, ta *threadAgent) error {
-	missingLesson, missingTask := writerMissing(w, ta.thread.ID)
-	if !missingLesson && !missingTask {
-		return nil
-	}
-	if missingLesson != missingTask {
-		nudge := "[app] You published the lesson, but not the exercise yet. Call create_task now."
-		if missingLesson {
-			nudge = "[app] You published the exercise, but not the lesson yet. Call create_lesson now."
-		}
-		ta.tr.startTurn()
-		err := ta.cli.Prompt(ctx, nudge, nil)
-		ta.tr.endTurn()
-		if err != nil || ctx.Err() != nil {
-			return err
-		}
-		missingLesson, missingTask = writerMissing(w, ta.thread.ID)
-	}
-	if missingLesson || missingTask {
-		postFailure(w, ta.key.name, missingWriterMessage(missingLesson, missingTask))
-	}
-	return nil
+// busyEvent is the thread:busy event for ta, numbered seq.
+func busyEvent(ta *threadAgent, busy bool, seq uint64) Busy {
+	return Busy{Workspace: ta.key.ws, Thread: ta.key.name, Kind: ta.thread.Kind, Objective: writerObjective(ta.thread), Busy: busy, Seq: seq}
 }
 
 // end removes a thread's agent, closes its CLI and shows its thread idle,
@@ -623,7 +570,8 @@ func (ag *Agents) end(ta *threadAgent) {
 type threadAgent struct {
 	key     threadKey
 	thread  workspace.Thread
-	cfg     agentConfig // the agent, CLI, model and effort it was started with
+	policy  threadPolicy // how its kind of thread behaves
+	cfg     agentConfig  // the agent, CLI, model and effort it was started with
 	tr      *transcript
 	queue   chan prompt
 	cancel  context.CancelFunc
@@ -641,8 +589,8 @@ type threadAgent struct {
 	checks    atomic.Int32  // running sandbox checks pausing the watchdog
 
 	// Guarded by Agents.mu.
-	pending int                  // messages queued or being answered; the thread is busy while it's above 0
-	check   *events.SandboxCheck // a writer's latest sandbox check of its task
+	pending int               // messages queued or being answered; the thread is busy while it's above 0
+	check   *mcp.SandboxCheck // a writer's latest sandbox check of its task
 }
 
 // opened reports whether the CLI is open, without blocking.
@@ -661,48 +609,9 @@ func (ta *threadAgent) close() {
 		ta.cancel()
 		ta.tr.close()
 		if ta.opened() {
-			_ = ta.cli.Close()
+			_ = ta.cli.Close() // the agent is ending; Close's error changes nothing
 		}
 	})
-}
-
-// alive records a sign of life from a writer's CLI.
-func (ta *threadAgent) alive() {
-	if ta.watchCh == nil {
-		return
-	}
-	ta.lastAlive.Store(int64(time.Since(ta.started)))
-	ta.pingWatch()
-}
-
-// pauseWatch pauses a writer's watchdog while a sandbox check runs.
-func (ta *threadAgent) pauseWatch() {
-	if ta.watchCh == nil {
-		return
-	}
-	ta.checks.Add(1)
-	ta.pingWatch()
-}
-
-// resumeWatch resumes a writer's watchdog once a sandbox check finishes.
-func (ta *threadAgent) resumeWatch() {
-	if ta.watchCh == nil {
-		return
-	}
-	ta.lastAlive.Store(int64(time.Since(ta.started)))
-	ta.checks.Add(-1)
-	ta.pingWatch()
-}
-
-func (ta *threadAgent) pingWatch() {
-	select {
-	case ta.watchCh <- struct{}{}:
-	default:
-	}
-}
-
-func (ta *threadAgent) idleTime() time.Duration {
-	return time.Since(ta.started) - time.Duration(ta.lastAlive.Load())
 }
 
 // prompt is one queued message, as the agent receives it.
@@ -735,7 +644,7 @@ type threadKey struct{ ws, name string }
 // agentConfig is what a thread's agent is started with. One started with an
 // older config restarts once it's idle.
 type agentConfig struct {
-	Provider string
+	Provider agent.ProviderID
 	Binary   string // the CLI's path from the settings; "" finds it on PATH
 	Model    string
 	Effort   string
@@ -743,8 +652,8 @@ type agentConfig struct {
 
 // configOf is the agent, CLI, model and effort the settings choose.
 func configOf(s settings.Prefs) agentConfig {
-	c := s.Models[s.Provider]
-	return agentConfig{Provider: s.Provider, Binary: s.Agents[s.Provider].Path, Model: c.Model, Effort: c.Effort}
+	c := s.Models[string(s.Provider)]
+	return agentConfig{Provider: s.Provider, Binary: s.Agents[string(s.Provider)].Path, Model: c.Model, Effort: c.Effort}
 }
 
 // firstSeq is where Agents.seq starts. Counting from the time in
@@ -754,52 +663,48 @@ func firstSeq() uint64 {
 	return uint64(time.Now().UnixMicro())
 }
 
-// writerMissing reports whether an unpassed objective in w's curriculum is
-// missing a lesson or an exercise.
-func writerMissing(w *workspace.Workspace, objectiveID string) (missingLesson, missingTask bool) {
-	cur, err := w.Curriculum()
-	if err != nil || cur == nil {
-		return false, false
-	}
-	if _, _, ok := cur.Objective(objectiveID); !ok {
-		return false, false
-	}
-	p := w.Progress()
-	op := p.Objectives[objectiveID]
-	if op.Status == workspace.ObjectivePassed {
-		return false, false
-	}
-	lessons, _ := w.Lessons()
-	hasLesson := false
-	for _, l := range lessons {
-		if l.Objective == objectiveID {
-			hasLesson = true
-			break
+// threadPolicy is how a kind of thread's agent behaves. policyFor decides it
+// for every kind in one place.
+type threadPolicy struct {
+	resume        bool // keeps its CLI conversation across restarts
+	subagents     bool // may hand research to the CLI's subagents
+	dropWhileBusy bool // ignores a message while it's busy, as it's already at work
+	endWhenIdle   bool // ends once it has answered its messages
+	endOnStop     bool // stop ends it instead of interrupting its turn
+	evictOnSwitch bool // starting it ends the workspace's idle ephemeral chats
+	ephemeralChat bool // ended while idle when an evictOnSwitch thread starts
+	// writes is a background writer's lifecycle (writers.go): it waits out
+	// rewrites, runs under a watchdog, and must publish its objective.
+	writes bool
+}
+
+// policyFor is how a kind of thread's agent behaves. The plan keeps its
+// conversation and is never evicted. Task and lesson chats answer a learner
+// who's waiting, so they skip subagents, and an idle one ends when another
+// chat or a writer starts.
+// A writer starts fresh every time, works alone on one objective and ends.
+func policyFor(kind workspace.ThreadKind) threadPolicy {
+	switch kind {
+	case workspace.PlanKind:
+		return threadPolicy{
+			resume:    true,
+			subagents: true,
+		}
+	case workspace.TaskKind, workspace.LessonKind:
+		return threadPolicy{
+			resume:        true,
+			evictOnSwitch: true,
+			ephemeralChat: true,
+		}
+	case workspace.WriterKind:
+		return threadPolicy{
+			subagents:     true,
+			dropWhileBusy: true,
+			endWhenIdle:   true,
+			endOnStop:     true,
+			evictOnSwitch: true,
+			writes:        true,
 		}
 	}
-	return !hasLesson, len(op.Tasks) == 0
-}
-
-func missingWriterMessage(missingLesson, missingTask bool) string {
-	switch {
-	case missingLesson && missingTask:
-		return "The writer finished without publishing the lesson or exercise."
-	case missingLesson:
-		return "The writer finished without publishing the lesson."
-	default:
-		return "The writer finished without publishing the exercise."
-	}
-}
-
-// usesSubagents reports whether a kind of thread may hand research to
-// subagents. The plan and writers may; task and lesson chats answer a
-// learner who's waiting, so they don't.
-func usesSubagents(kind workspace.ThreadKind) bool {
-	switch kind {
-	case workspace.PlanKind, workspace.WriterKind:
-		return true
-	case workspace.TaskKind, workspace.LessonKind:
-		return false
-	}
-	return false
+	return threadPolicy{} // not a ThreadKind constant
 }

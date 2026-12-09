@@ -92,7 +92,7 @@ func checkLink(ctx context.Context, client *http.Client, u string) (problem stri
 		}
 		return "", false
 	}
-	_ = resp.Body.Close()
+	_ = resp.Body.Close() // only the status is read
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 		return fmt.Sprintf("%s returns %s", u, resp.Status), true
 	}

@@ -27,13 +27,13 @@ type server struct {
 	browser Browser
 	nextID  atomic.Uint64
 
-	mu        sync.Mutex
-	docs      map[string]*document // by URI
-	focused   string               // URI last sent in textDocument/didFocus
-	message   string               // what the server last said is wrong
-	plan      *Plan                // the plan, once the server has said
-	planReady chan struct{}        // closed once the plan comes; nil once it has
-	waited    bool                 // Setup has waited out the timeout for the plan
+	mu                sync.Mutex
+	docs              map[string]*document // by URI
+	focused           string               // URI last sent in textDocument/didFocus
+	message           string               // what the server last said is wrong
+	subscription      *Subscription        // once the server has said
+	subscriptionReady chan struct{}        // closed once the subscription comes; nil once it has
+	waited            bool                 // Setup has waited out the timeout for the subscription
 }
 
 // start runs the language server at path and initializes it. It doesn't
@@ -54,10 +54,10 @@ func start(path string, browser Browser) (*server, error) {
 		return nil, err
 	}
 	s := &server{
-		cmd:       cmd,
-		browser:   browser,
-		docs:      map[string]*document{},
-		planReady: make(chan struct{}),
+		cmd:               cmd,
+		browser:           browser,
+		docs:              map[string]*document{},
+		subscriptionReady: make(chan struct{}),
 	}
 	stream := jsonrpc2.NewBufferedStream(stdio{stdout, stdin}, jsonrpc2.VSCodeObjectCodec{})
 	// Async, as answering showDocument mustn't hold up the call that caused it.
@@ -228,10 +228,10 @@ func (s *server) handle(_ context.Context, _ *jsonrpc2.Conn, req *jsonrpc2.Reque
 		}
 		s.setNotice(message)
 	case "copilot/quotaChange":
-		// The plan and its allowances, sent once the server knows the
+		// The subscription and its allowances, sent once the server knows the
 		// account, and again as suggestions use them up.
 		if p, err := decode.JSON[quotaChange](params); err == nil {
-			s.setPlan(p.plan())
+			s.setSubscription(p.subscription())
 		}
 	case "window/showMessage", "window/showMessageRequest":
 		// Account and billing news, such as a used-up monthly allowance.
@@ -254,35 +254,36 @@ func (s *server) handle(_ context.Context, _ *jsonrpc2.Conn, req *jsonrpc2.Reque
 	return nil, nil
 }
 
-func (s *server) setPlan(p Plan) {
+func (s *server) setSubscription(p Subscription) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.plan = &p
-	if s.planReady != nil {
-		close(s.planReady)
-		s.planReady = nil
+	s.subscription = &p
+	if s.subscriptionReady != nil {
+		close(s.subscriptionReady)
+		s.subscriptionReady = nil
 	}
 }
 
-// resetPlan forgets the plan, as the account changes, so the next awaitPlan
-// waits for the new account's.
-func (s *server) resetPlan() {
+// resetSubscription forgets the subscription, as the account changes, so the
+// next awaitSubscription waits for the new account's.
+func (s *server) resetSubscription() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.planReady != nil {
-		close(s.planReady) // wake any waiter from the previous account
+	if s.subscriptionReady != nil {
+		close(s.subscriptionReady) // wake any waiter from the previous account
 	}
-	s.plan = nil
+	s.subscription = nil
 	s.waited = false
-	s.planReady = make(chan struct{})
+	s.subscriptionReady = make(chan struct{})
 }
 
-// awaitPlan returns the plan once the server has said, or nil. The server
-// says soon after it knows a signed-in account, so callers wait up to d for
-// it, until one call has waited that long without it; later ones don't wait.
-func (s *server) awaitPlan(ctx context.Context, d time.Duration) *Plan {
+// awaitSubscription returns the subscription once the server has said, or
+// nil. The server says soon after it knows a signed-in account, so callers
+// wait up to d for it, until one call has waited that long without it; later
+// ones don't wait.
+func (s *server) awaitSubscription(ctx context.Context, d time.Duration) *Subscription {
 	s.mu.Lock()
-	p, ready, waited := s.plan, s.planReady, s.waited
+	p, ready, waited := s.subscription, s.subscriptionReady, s.waited
 	s.mu.Unlock()
 	if p != nil || waited || ready == nil {
 		return p
@@ -296,10 +297,10 @@ func (s *server) awaitPlan(ctx context.Context, d time.Duration) *Plan {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.planReady == ready && s.plan == nil && ctx.Err() == nil {
+	if s.subscriptionReady == ready && s.subscription == nil && ctx.Err() == nil {
 		s.waited = true // timed out
 	}
-	return s.plan
+	return s.subscription
 }
 
 // setNotice keeps what the server says is wrong; "" means nothing is.
@@ -369,8 +370,8 @@ type quotaChange struct {
 	} `json:"completions"` // suggestions; chat has its own
 }
 
-func (q quotaChange) plan() Plan {
-	p := Plan{Name: cmp.Or(planNames[q.CopilotPlan], "Copilot")}
+func (q quotaChange) subscription() Subscription {
+	p := Subscription{Name: cmp.Or(subscriptionNames[q.CopilotPlan], "Copilot")}
 	if c := q.Completions; c != nil {
 		p.Unlimited = c.Unlimited
 		if !c.Unlimited {
@@ -380,8 +381,8 @@ func (q quotaChange) plan() Plan {
 	return p
 }
 
-// planNames are GitHub's names for the plans the server reports.
-var planNames = map[string]string{
+// subscriptionNames are GitHub's names for the plans the server reports.
+var subscriptionNames = map[string]string{
 	"free":           "Copilot Free",
 	"individual":     "Copilot Pro",
 	"individual_pro": "Copilot Pro+",

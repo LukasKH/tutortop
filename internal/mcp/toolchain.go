@@ -27,8 +27,21 @@ var setToolchainTool = &mcpsdk.Tool{
 }
 
 type setToolchainInput struct {
-	Toolchain sandbox.ToolchainSpec `json:"toolchain"`
-	Example   toolchainExample      `json:"example" jsonschema:"a tiny solution and test that must pass"`
+	Toolchain toolchainInput   `json:"toolchain"`
+	Example   toolchainExample `json:"example" jsonschema:"a tiny solution and test that must pass"`
+}
+
+type toolchainInput struct {
+	Language       string        `json:"language" jsonschema:"lowercase id used in the curriculum, e.g. r; not a built-in"`
+	Name           string        `json:"name" jsonschema:"shown to the learner, e.g. R"`
+	EditorLanguage string        `json:"editorLanguage" jsonschema:"Monaco language id, e.g. r, rust, javascript, typescript, java, cpp, csharp, ruby, sql; plaintext if none fits"`
+	Dockerfile     string        `json:"dockerfile" jsonschema:"for the sandbox image"`
+	TestCommand    string        `json:"testCommand" jsonschema:"shell command run in /work, the task's files"`
+	TestFiles      string        `json:"testFiles" jsonschema:"glob for test file base names, e.g. test-*.R"`
+	LanguageServer []string      `json:"languageServer,omitempty" jsonschema:"optional argv of an LSP server over stdio, e.g. [\"rust-analyzer\"]"`
+	ExtraFiles     sandbox.Files `json:"extraFiles,omitempty" jsonschema:"optional files added to every task, e.g. package.json"`
+	MemoryMB       int           `json:"memoryMb,omitempty" jsonschema:"optional; see the tool's description"`
+	TimeoutSeconds int           `json:"timeoutSeconds,omitempty" jsonschema:"optional; see the tool's description"`
 }
 
 type toolchainExample struct {
@@ -39,7 +52,19 @@ type toolchainExample struct {
 // setToolchain saves a language only once its example passes in the sandbox.
 // The learner watches the check like a task's quality gate.
 func (t *threadTools) setToolchain(ctx context.Context, req *mcpsdk.CallToolRequest, in setToolchainInput) (*mcpsdk.CallToolResult, any, error) {
-	tc, err := in.Toolchain.Toolchain()
+	spec := sandbox.ToolchainSpec{
+		Language:       in.Toolchain.Language,
+		Name:           in.Toolchain.Name,
+		EditorLanguage: in.Toolchain.EditorLanguage,
+		Dockerfile:     in.Toolchain.Dockerfile,
+		TestCommand:    in.Toolchain.TestCommand,
+		TestFiles:      in.Toolchain.TestFiles,
+		LanguageServer: in.Toolchain.LanguageServer,
+		ExtraFiles:     in.Toolchain.ExtraFiles,
+		MemoryMB:       in.Toolchain.MemoryMB,
+		TimeoutSeconds: in.Toolchain.TimeoutSeconds,
+	}
+	tc, err := spec.Toolchain()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -47,7 +72,7 @@ func (t *threadTools) setToolchain(ctx context.Context, req *mcpsdk.CallToolRequ
 		return nil, nil, fmt.Errorf("%s is built in; use it directly", tc.Language)
 	}
 	defer keepAlive(ctx, req, "setting up "+tc.Name+" sandbox")()
-	finish := t.checks.StartCheck(t.w.ID, events.SandboxCheck{Kind: events.CheckToolchain, Thread: t.thread.String(), Title: tc.Name})
+	finish := t.ui.StartCheck(t.w.ID, SandboxCheck{Kind: CheckToolchain, Thread: t.thread.String(), Title: tc.Name})
 	report, err := t.checkToolchain(ctx, tc, in.Example)
 	var lspErr error
 	if err == nil && report == "" && len(tc.LanguageServer) > 0 {
@@ -67,11 +92,11 @@ func (t *threadTools) setToolchain(ctx context.Context, req *mcpsdk.CallToolRequ
 	// editor still highlights syntax, so it doesn't fail the setup.
 	note := ""
 	if lspErr != nil {
-		in.Toolchain.LanguageServer = nil
+		spec.LanguageServer = nil
 		note = " Its language server didn't work, so it's saved without one and the editor only highlights syntax: " + lspErr.Error() +
-			". To add one, fix language_server and call set_toolchain again."
+			". To add one, fix languageServer and call set_toolchain again."
 	}
-	if err := t.w.SaveToolchain(in.Toolchain); err != nil {
+	if err := t.w.SaveToolchain(spec); err != nil {
 		return nil, nil, err
 	}
 	events.Emit(events.WorkspaceChanged, events.Workspace{Workspace: t.w.ID})
@@ -88,12 +113,12 @@ func (t *threadTools) checkToolchain(ctx context.Context, tc sandbox.Toolchain, 
 	}
 	for name := range ex.Tests {
 		if !tc.IsTestFile(name) {
-			problems = append(problems, fmt.Sprintf("example test %s doesn't match test_files", name))
+			problems = append(problems, fmt.Sprintf("example test %s doesn't match testFiles", name))
 		}
 	}
 	for name := range ex.Solution {
 		if tc.IsTestFile(name) {
-			problems = append(problems, fmt.Sprintf("example solution %s matches test_files", name))
+			problems = append(problems, fmt.Sprintf("example solution %s matches testFiles", name))
 		}
 	}
 	if len(problems) > 0 {
@@ -126,6 +151,6 @@ func (t *threadTools) checkToolchain(ctx context.Context, tc sandbox.Toolchain, 
 	fmt.Fprintf(&b, "\nOutput:\n%s", text.Tail(res.Output, 2000))
 	// Running out of memory often looks like a tool crashing for no reason,
 	// so remind the tutor of the limits it can raise.
-	fmt.Fprintf(&b, "\nThe run had %d MB of memory and %d seconds for the tests (memory_mb, timeout_seconds).", tc.MemoryMB, int(tc.Timeout.Seconds()))
+	fmt.Fprintf(&b, "\nThe run had %d MB of memory and %d seconds for the tests (memoryMb, timeoutSeconds).", tc.MemoryMB, int(tc.Timeout.Seconds()))
 	return b.String(), nil
 }

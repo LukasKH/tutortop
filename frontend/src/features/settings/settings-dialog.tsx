@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Dialogs } from "@wailsio/runtime";
-import { AppEvents, CopilotService, SyncMode, errorText, useEvent, type Plan, type Setup } from "@/lib/api";
+import { AppEvents, CopilotService, SyncMode, errorText, useEvent, type Setup, type Subscription } from "@/lib/api";
 import { checkEnvironment, useCheckingEnvironment, useEnvironment } from "@/lib/agents";
 import { useSync } from "@/lib/sync";
 import { updateNoticeLabel, useUpdate } from "@/lib/update";
@@ -225,7 +225,7 @@ function CopilotSetting({ enabled, onChange }: { enabled: boolean; onChange: (on
       ) : (
         <>
           {setup.user && (
-            <SettingRow text={[`Signed in as ${setup.user}`, setup.plan?.name].filter(Boolean).join(" · ")}>
+            <SettingRow text={[`Signed in as ${setup.user}`, setup.subscription?.name].filter(Boolean).join(" · ")}>
               <Button type="button" variant="ghost" disabled={!!working} onClick={signOut}>
                 Sign out
               </Button>
@@ -254,7 +254,7 @@ function CopilotSetting({ enabled, onChange }: { enabled: boolean; onChange: (on
       <ErrorText error={error} />
       <p className={FIELD_NOTE}>
         Suggestions only finish the line you're typing, so you still write the solution yourself. They send the file you're editing to GitHub.{" "}
-        {allowance(setup?.plan)}
+        {allowance(setup?.subscription)}
         {setup?.installed && (
           <>
             {" "}
@@ -274,14 +274,14 @@ function CopilotSetting({ enabled, onChange }: { enabled: boolean; onChange: (on
   );
 }
 
-/** How many suggestions the plan allows: the plan's own numbers once Copilot has said, else the rule. */
-function allowance(plan: Plan | null | undefined): string {
-  if (plan?.unlimited) return `${plan.name} has no limit on suggestions.`;
-  if (plan?.allowance) {
-    const left = Math.max(0, plan.allowance - (plan.used ?? 0)).toLocaleString();
-    const parsed = plan.resetDate ? new Date(plan.resetDate) : null;
+/** How many suggestions the subscription allows: its own numbers once Copilot has said, else the rule. */
+function allowance(sub: Subscription | null | undefined): string {
+  if (sub?.unlimited) return `${sub.name} has no limit on suggestions.`;
+  if (sub?.allowance) {
+    const left = Math.max(0, sub.allowance - (sub.used ?? 0)).toLocaleString();
+    const parsed = sub.resetDate ? new Date(sub.resetDate) : null;
     const until = parsed && Number.isFinite(parsed.getTime()) ? `, until ${parsed.toLocaleDateString(undefined, { month: "long", day: "numeric" })}` : "";
-    return `${plan.name}: ${left} of ${plan.allowance.toLocaleString()} suggestions left this month${until}.`;
+    return `${sub.name}: ${left} of ${sub.allowance.toLocaleString()} suggestions left this month${until}.`;
   }
   return "Copilot Free includes 2,000 suggestions a month; paid plans have no limit.";
 }

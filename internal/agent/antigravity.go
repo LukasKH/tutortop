@@ -559,7 +559,7 @@ func antigravityReason(err error) string {
 // exit explains the failure better than err.
 func antigravityAbort(proc *process, conn *acp.ClientSideConnection, err error) error {
 	gone := antigravityGone(proc, conn)
-	_ = proc.Close()
+	_ = proc.Close() // err, or the exit, is what's reported
 	if !gone {
 		return err
 	}

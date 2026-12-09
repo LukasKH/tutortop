@@ -44,7 +44,7 @@ func plan(objectives ...string) workspace.Curriculum {
 // addTask saves a task for an objective, as if it had passed the gate.
 func addTask(t *testing.T, w *workspace.Workspace, objective string) workspace.TaskInfo {
 	t.Helper()
-	info, err := w.SaveTask(taskSpec(objective), "go", sandbox.TestNames{Visible: []string{"TestSum"}, Hidden: []string{"TestSumHidden"}})
+	info, err := w.SaveTaskForGen(taskSpec(objective), "go", sandbox.TestNames{Visible: []string{"TestSum"}, Hidden: []string{"TestSumHidden"}}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func taskSpec(objective string) workspace.TaskSpec {
 // addLesson saves a three-question lesson for an objective.
 func addLesson(t *testing.T, w *workspace.Workspace, objective string) workspace.LessonInfo {
 	t.Helper()
-	info, err := w.SaveLesson(lessonSpec(objective))
+	info, err := w.SaveLessonForGen(lessonSpec(objective), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

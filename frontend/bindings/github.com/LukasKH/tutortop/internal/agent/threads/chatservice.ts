@@ -67,8 +67,8 @@ export function RequestHint(wsID: string, taskID: string, level: number): $Cance
  * the reply, or why the agent couldn't answer, arrives in the chat. An error
  * means the message wasn't sent at all.
  */
-export function SendMessage(wsID: string, text: string, thread: string, images: (string | null)[] | null): $CancellablePromise<void> {
-    return $Call.ByID(154037275, wsID, text, thread, images);
+export function SendMessage(wsID: string, thread: string, text: string, images: (string | null)[] | null): $CancellablePromise<void> {
+    return $Call.ByID(154037275, wsID, thread, text, images);
 }
 
 /**

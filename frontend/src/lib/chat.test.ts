@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { ChatMark, ChatRole, ChatStatus, type ChatItem, type Working } from "@/lib/api";
+import { ChatMark, ChatRole, ChatStatus, ThreadKind, type ChatItem, type Working } from "@/lib/api";
 import { afterSetup, mergeChat, showThinking, upsertChat, workingLine } from "@/lib/chat";
 
 const item = (id: string, over: Partial<ChatItem> = {}): ChatItem => ({ id, thread: "plan", role: ChatRole.RoleAssistant, text: id, at: "", ...over });
@@ -39,7 +39,7 @@ test("thinking shows while the tutor works, unless a reply streams or a tool cal
   expect(showThinking([asked], false, working({ thinking: "hmm" }))).toBe(false);
 });
 
-const working = (over: Partial<Working>): Working => ({ workspace: "ws", thread: "plan", thinking: "", preparing: "", ...over });
+const working = (over: Partial<Working>): Working => ({ workspace: "ws", thread: "plan", kind: ThreadKind.PlanKind, thinking: "", preparing: "", ...over });
 
 test("the working line is the call being written, else the latest line of reasoning without Markdown", () => {
   expect(workingLine(working({ thinking: "**Reading notes**", preparing: "Drafting your plan" }))).toBe("Drafting your plan…");

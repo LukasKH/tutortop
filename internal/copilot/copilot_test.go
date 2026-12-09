@@ -69,10 +69,10 @@ func TestSetupWhileInstalling(t *testing.T) {
 // Install tells the frontend when it ends, also when it fails, for a Settings
 // screen opened after the one that started it.
 func TestInstallEmitsWhenItEnds(t *testing.T) {
-	var got []events.Install
+	var got []InstallEvent
 	events.SetEmitter(func(name string, data any) {
-		if name == string(events.CopilotInstalled) {
-			got = append(got, data.(events.Install))
+		if name == string(Installed) {
+			got = append(got, data.(InstallEvent))
 		}
 	})
 	t.Cleanup(func() { events.SetEmitter(nil) })

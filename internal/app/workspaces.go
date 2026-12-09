@@ -11,6 +11,7 @@ import (
 	"github.com/LukasKH/tutortop/internal/agent/threads"
 	"github.com/LukasKH/tutortop/internal/editor"
 	"github.com/LukasKH/tutortop/internal/events"
+	"github.com/LukasKH/tutortop/internal/mcp"
 	"github.com/LukasKH/tutortop/internal/sandbox"
 	"github.com/LukasKH/tutortop/internal/settings"
 	"github.com/LukasKH/tutortop/internal/workspace"
@@ -71,7 +72,7 @@ func (s *WorkspaceService) CreateWorkspace(title, icon string) (string, error) {
 			return "", fmt.Errorf("you already have a workspace called “%s”; pick another name", e.Title)
 		}
 	}
-	w, err := s.store.Create(title, provider)
+	w, err := s.store.Create(title, string(provider))
 	if err != nil {
 		return "", err
 	}
@@ -89,11 +90,11 @@ func (s *WorkspaceService) CreateWorkspace(title, icon string) (string, error) {
 
 // DeleteWorkspace stops the workspace's agents and language servers, then
 // deletes its files and its runs' cache for good.
-func (s *WorkspaceService) DeleteWorkspace(id string) error {
-	s.agents.EndWorkspace(id)
-	s.servers.StopWorkspace(id)
-	go s.removeCache(id)
-	return s.store.Delete(id)
+func (s *WorkspaceService) DeleteWorkspace(wsID string) error {
+	s.agents.EndWorkspace(wsID)
+	s.servers.StopWorkspace(wsID)
+	go s.removeCache(wsID)
+	return s.store.Delete(wsID)
 }
 
 // WorkspaceSnapshot is everything the workspace screen shows, read at one
@@ -112,16 +113,17 @@ type WorkspaceSnapshot struct {
 	Tasks      []workspace.TaskStatus   `json:"tasks"`
 	Lessons    []workspace.LessonStatus `json:"lessons"`
 	Questions  *workspace.Questions     `json:"questions"`
-	Busy       map[string]bool          `json:"busy"` // thread -> its tutor or writer is working
+	Busy       map[string]threads.Busy  `json:"busy"` // the threads whose tutor or writer is working, by name
 	// Checks are writers' latest sandbox checks of new tasks, by objective.
-	Checks map[string]events.SandboxCheck `json:"checks"`
-	// Seq is when Busy and Checks were read, in the sequence that numbers
-	// busy and check events: one with a higher Seq happened after.
+	Checks map[string]mcp.SandboxCheck `json:"checks"`
+	// Seq is when Busy, Checks and Questions were read, in the sequence that
+	// numbers busy, check and question events: one with a higher Seq happened
+	// after.
 	Seq uint64 `json:"seq"`
 }
 
-func (s *WorkspaceService) Workspace(id string) (WorkspaceSnapshot, error) {
-	w, err := s.store.Open(id)
+func (s *WorkspaceService) Workspace(wsID string) (WorkspaceSnapshot, error) {
+	w, err := s.store.Open(wsID)
 	if err != nil {
 		return WorkspaceSnapshot{}, err
 	}
@@ -141,9 +143,40 @@ func (s *WorkspaceService) Workspace(id string) (WorkspaceSnapshot, error) {
 	st.Proposal, _ = w.Proposal()
 	st.Tasks, _ = w.TaskStatuses()
 	st.Lessons, _ = w.LessonStatuses()
-	st.Questions = w.PendingQuestions()
-	st.Busy, st.Checks, st.Seq = s.agents.State(id)
+	live := s.agents.State(w)
+	st.Busy, st.Checks, st.Questions, st.Seq = live.Busy, live.Checks, live.Questions, live.Seq
+	fillLists(&st)
 	return st, nil
+}
+
+// fillLists makes st's nil lists empty, so they reach the frontend as [], not
+// null: it reads a snapshot's lists without checking (lib/api.ts, Filled).
+func fillLists(st *WorkspaceSnapshot) {
+	st.Tasks = orEmpty(st.Tasks)
+	for i := range st.Tasks {
+		st.Tasks[i].Files = orEmpty(st.Tasks[i].Files)
+	}
+	st.Lessons = orEmpty(st.Lessons)
+	for _, c := range []*workspace.Curriculum{st.Curriculum, st.Proposal} {
+		if c == nil {
+			continue
+		}
+		c.Modules = orEmpty(c.Modules)
+		for i := range c.Modules {
+			c.Modules[i].Objectives = orEmpty(c.Modules[i].Objectives)
+		}
+	}
+	if st.Questions != nil {
+		st.Questions.Questions = orEmpty(st.Questions.Questions)
+	}
+}
+
+// orEmpty returns s, or an empty slice if s is nil.
+func orEmpty[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
 }
 
 func (s *WorkspaceService) ApproveProposal(wsID string) error {
@@ -256,7 +289,7 @@ func (s *WorkspaceService) WriteObjectiveNow(wsID, objectiveID string) error {
 func (s *WorkspaceService) removeCache(id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	_ = s.runner.RemoveCache(ctx, id)
+	_ = s.runner.RemoveCache(ctx, id) // a cache left behind only takes disk space
 }
 
 // warmUp builds the sandbox images of the unfinished workspaces' plans in the
@@ -318,5 +351,5 @@ func (s *WorkspaceService) removeUnusedImages() {
 		tc, _ := sandbox.Builtin(lang)
 		used = append(used, tc)
 	}
-	_ = s.runner.RemoveUnusedImages(context.Background(), used)
+	_ = s.runner.RemoveUnusedImages(context.Background(), used) // unused images only take disk space; the next start tries again
 }

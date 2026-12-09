@@ -1,7 +1,6 @@
 import { useEffect, useEffectEvent, useState } from "react";
-import { ChatService, AppEvents, useEvent, type ChatItem } from "@/lib/api";
+import { ChatService, AppEvents, ThreadKind, useEvent, type ChatItem } from "@/lib/api";
 import { isFailedTool, mergeChat, upsertChat } from "@/lib/chat";
-import { objectiveOfWriter } from "@/lib/workspace";
 
 /**
  * The workspace's conversations by thread, and which have unread messages.
@@ -31,9 +30,9 @@ export function useChatThreads(id: string, thread: string, { ready, visible, onE
   if (visible && unread[thread]) setUnread({ ...unread, [thread]: false });
 
   // Writers' messages aren't a chat; use-workspace.ts keeps their failures.
-  useEvent(AppEvents.ChatMessage, ({ workspace, item }) => {
+  useEvent(AppEvents.ChatMessage, ({ workspace, item, kind }) => {
     const t = item.thread;
-    if (workspace !== id || objectiveOfWriter(t)) return;
+    if (workspace !== id || kind === ThreadKind.WriterKind) return;
     setThreads((all) => ({ ...all, [t]: upsertChat(all[t] ?? [], item) }));
     if (!isFailedTool(item) && (t !== thread || !visible)) setUnread((u) => (u[t] ? u : { ...u, [t]: true }));
   });

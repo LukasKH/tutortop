@@ -17,9 +17,9 @@ import (
 )
 
 func TestLive(t *testing.T) {
-	for _, provider := range []string{"claude", "codex", "antigravity"} {
-		t.Run(provider, func(t *testing.T) {
-			url, called := probeMCP(t)
+	for _, provider := range []ProviderID{Claude, Codex, Antigravity} {
+		t.Run(string(provider), func(t *testing.T) {
+			url, called := probeMCP(t, nil)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
 
@@ -78,10 +78,10 @@ func TestLive(t *testing.T) {
 	}
 }
 
-func probeMCP(t *testing.T) (url string, called *bool) {
+func probeMCP(t *testing.T, annotations *mcp.ToolAnnotations) (url string, called *bool) {
 	called = new(bool)
 	s := mcp.NewServer(&mcp.Implementation{Name: "probe", Version: "1"}, nil)
-	mcp.AddTool(s, &mcp.Tool{Name: "ping", Description: "Returns the secret word."},
+	mcp.AddTool(s, &mcp.Tool{Name: "ping", Description: "Returns the secret word.", Annotations: annotations},
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 			*called = true
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "secret word: TURTLE"}}}, nil, nil

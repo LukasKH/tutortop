@@ -23,7 +23,7 @@ type Prefs struct {
 	// Provider is the coding agent every thread runs on, tutors and writers
 	// alike, an agent.Provider ID. It's "agent" in settings.yaml and to the
 	// frontend, as the Settings screen calls it.
-	Provider string `yaml:"agent" json:"agent"`
+	Provider agent.ProviderID `yaml:"agent" json:"agent"`
 	// Models holds the model and reasoning effort chosen for each agent, so
 	// switching agents and back keeps both choices.
 	Models map[string]ModelChoice `yaml:"models" json:"models"`
@@ -74,15 +74,15 @@ func (p *Prefs) clean() error {
 		return fmt.Errorf("unknown sync mode %q", p.SyncMode)
 	}
 	for id := range p.Models {
-		if !knownProvider(id) {
+		if !knownProvider(agent.ProviderID(id)) {
 			delete(p.Models, id)
 		}
 	}
 	for id, a := range p.Agents {
 		switch {
-		case !knownProvider(id) || a == (AgentSetup{}):
+		case !knownProvider(agent.ProviderID(id)) || a == (AgentSetup{}):
 			delete(p.Agents, id)
-		case a.Off && id == p.Provider:
+		case a.Off && agent.ProviderID(id) == p.Provider:
 			return fmt.Errorf("the tutor's agent can't be turned off; choose another agent first")
 		case a.Path != "" && !filepath.IsAbs(a.Path):
 			return fmt.Errorf("the agent's CLI needs a full path, not %q", a.Path)
@@ -198,12 +198,12 @@ func load(b []byte) Prefs {
 	}
 	// The tutor's agent can't be off; clearing a stale flag from a hand-edited
 	// file keeps later saves of unrelated settings from failing.
-	if a := s.Agents[s.Provider]; a.Off {
+	if a := s.Agents[string(s.Provider)]; a.Off {
 		a.Off = false
 		if a == (AgentSetup{}) {
-			delete(s.Agents, s.Provider)
+			delete(s.Agents, string(s.Provider))
 		} else {
-			s.Agents[s.Provider] = a
+			s.Agents[string(s.Provider)] = a
 		}
 	}
 	if !s.SyncMode.valid() {
@@ -214,19 +214,19 @@ func load(b []byte) Prefs {
 
 // installedProvider is the first enabled agent whose CLI is installed, or
 // the first one listed if none is.
-func installedProvider(s Prefs) string {
+func installedProvider(s Prefs) agent.ProviderID {
 	for _, p := range agent.Providers() {
 		if s.Agents[string(p.ID)].Off {
 			continue
 		}
 		if _, err := exec.LookPath(s.binary(p)); err == nil {
-			return string(p.ID)
+			return p.ID
 		}
 	}
-	return string(agent.Providers()[0].ID)
+	return agent.Providers()[0].ID
 }
 
-func knownProvider(id string) bool {
+func knownProvider(id agent.ProviderID) bool {
 	_, ok := agent.Lookup(id)
 	return ok
 }

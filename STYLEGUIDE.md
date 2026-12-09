@@ -85,10 +85,22 @@ Each way out of the app has one package **(lint: depguard)**:
 
 - Agents run through their installed CLI (`internal/agent`), never a model's API or SDK.
 - HTTP lives in `internal/mcp`, the agents' tools, `internal/copilot`, which downloads GitHub's Copilot language server, `internal/github`, which runs GitHub OAuth Device Flow and the repository API for optional workspace sync, and Wails' updater in `main`, which checks and downloads Tutortop releases from GitHub. The frontend reaches Go through Wails services, not HTTP.
-- Processes start only in `internal/agent` (agent CLIs), `internal/sandbox` (the container engine), `internal/shellpath`, `internal/settings` (finding CLIs), `internal/workspace` (git) and `internal/copilot` (Copilot's language server, which must reach GitHub). Learner and tutor code runs in the sandbox.
+- Processes start only in `internal/agent` (agent CLIs), `internal/sandbox` (the container engine, and starting Docker Desktop: `systemctl`, `open` or `Docker Desktop.exe`), `internal/shellpath`, `internal/workspace` (git) and `internal/copilot` (Copilot's language server, which must reach GitHub). `internal/settings` imports `os/exec` only to find CLIs (`exec.LookPath`), and `internal/subproc` only to configure commands. Learner and tutor code runs in the sandbox.
 - Wails stays in `main.go`, never under `internal/`: Wails links GTK and WebKitGTK on Linux under CGO, so keeping it out of `internal/` lets CI lint and run `go test -race ./internal/...` without them.
 
 To add a way out, change the rule in `.golangci.yml` in the same commit and say why.
+
+### Import direction
+
+Imports point down the layers in [docs/architecture.md](docs/architecture.md#packages) **(lint: depguard)**:
+
+- Nothing in `internal/` imports `internal/app`.
+- `internal/events` imports no other internal package.
+- `internal/mcp` imports neither `internal/agent` nor `internal/agent/threads`; it calls back through `mcp.UI`.
+- `internal/workspace` imports none of `internal/events`, `internal/mcp`, `internal/agent` and `internal/agent/threads`.
+- `internal/sandbox` and `internal/agent` import only the leaf helpers (`decode`, `text`, `atomicfile`, `subproc`, `shellpath`).
+
+A call that must run the other way goes through a hook set at wiring time (docs/architecture.md, "Hooks").
 
 ### Dependencies
 

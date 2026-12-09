@@ -61,7 +61,7 @@ func BenchmarkRunTests(b *testing.B) {
 				needSandbox(b, a)
 				w := seasonedWorkspace(b, a, 1, 0, lang)
 				b.Cleanup(func() { _ = a.runner.RemoveCache(context.Background(), w.ID) })
-				tasks, _ := w.Tasks()
+				tasks, _ := w.TaskStatuses()
 				run := func() {
 					if _, err := a.Tasks.RunTests(w.ID, tasks[0].ID, words[lang].reference, submit); err != nil {
 						b.Fatal(err)
@@ -128,11 +128,11 @@ func seasonedWorkspace(tb testing.TB, a *testApp, n, attempts int, langs ...stri
 		tb.Fatal(err)
 	}
 	for _, o := range m.Objectives {
-		if _, err := w.SaveLesson(wordsLesson(o.ID)); err != nil {
+		if _, err := w.SaveLessonForGen(wordsLesson(o.ID), 0); err != nil {
 			tb.Fatal(err)
 		}
 		// Saved as if it had passed the gate, which these names come from.
-		task, err := w.SaveTask(wordsTask(o.ID, o.Language), o.Language, words[o.Language].names)
+		task, err := w.SaveTaskForGen(wordsTask(o.ID, o.Language), o.Language, words[o.Language].names, 0)
 		if err != nil {
 			tb.Fatal(err)
 		}

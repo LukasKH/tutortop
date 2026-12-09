@@ -32,7 +32,7 @@ import (
 //
 // onEvent receives the session's events, one at a time and in order (see
 // [Event]); it must not call back into the session.
-func Start(ctx context.Context, providerID string, opts Options, onEvent func(Event)) (Session, error) {
+func Start(ctx context.Context, providerID ProviderID, opts Options, onEvent func(Event)) (Session, error) {
 	p, ok := Lookup(providerID)
 	if !ok {
 		return nil, fmt.Errorf("unknown agent provider %q", providerID)
@@ -233,9 +233,9 @@ func Providers() []Provider {
 }
 
 // Lookup returns the provider with this id.
-func Lookup(id string) (Provider, bool) {
+func Lookup(id ProviderID) (Provider, bool) {
 	ps := Providers()
-	i := slices.IndexFunc(ps, func(p Provider) bool { return p.ID == ProviderID(id) })
+	i := slices.IndexFunc(ps, func(p Provider) bool { return p.ID == id })
 	if i < 0 {
 		return Provider{}, false
 	}

@@ -207,6 +207,6 @@ export function placeQuestions(ws: WorkspaceSnapshot, view: CenterView, item: Op
   // During setup there's no chat beside the centre. The setup page shows them, unless the plan or a proposal is open instead (centerOf).
   if (!ws.curriculum) return { ...nowhere, center: view !== "plan" && !ws.proposal };
   if (view === "item" && !item) return { ...nowhere, center: true };
-  const planBadge = questions.thread === PLAN_THREAD && thread !== PLAN_THREAD ? (questions.questions ?? []).length : 0;
+  const planBadge = questions.thread === PLAN_THREAD && thread !== PLAN_THREAD ? questions.questions.length : 0;
   return { center: false, chat: questions.thread, planBadge };
 }

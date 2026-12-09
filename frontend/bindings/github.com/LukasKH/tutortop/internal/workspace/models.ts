@@ -328,6 +328,12 @@ export interface Summary {
      * what's next in plan order (task, lesson or objective title), "" if none
      */
     "next": string;
+
+    /**
+     * Problem says why the workspace can't be opened; then only ID and Title
+     * (its folder's name) are set.
+     */
+    "problem"?: string;
 }
 
 export interface TaskDefaults {
@@ -438,3 +444,20 @@ export interface TaskStatus {
     "passed": boolean;
     "hintLevel": number;
 }
+
+export enum ThreadKind {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = 0,
+
+    PlanKind = 0,
+    TaskKind = 1,
+    LessonKind = 2,
+
+    /**
+     * WriterKind threads aren't shown as chats. The learner doesn't talk in
+     * them, and each ends when its writing is done.
+     */
+    WriterKind = 3,
+};

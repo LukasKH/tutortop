@@ -1,6 +1,7 @@
 package threads
 
 import (
+	"log"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -18,8 +19,30 @@ import (
 // Post saves a chat item and shows it in the UI.
 func Post(w *workspace.Workspace, item workspace.ChatItem) {
 	item.ID, item.At = uuid.New().String(), time.Now()
-	_ = w.AppendChat(item)
-	events.Emit(events.ChatMessage, events.Chat{Workspace: w.ID, Item: item})
+	save(w, item)
+	events.Emit(ChatMessage, chatEvent(w.ID, item))
+}
+
+// save adds item to its chat. A failure loses it only from the saved chat:
+// the learner has seen it already, so it's logged, not shown.
+func save(w *workspace.Workspace, item workspace.ChatItem) {
+	if err := w.AppendChat(item); err != nil {
+		log.Printf("saving a message in %s/%s: %v", w.ID, item.Thread, err)
+	}
+}
+
+// chatEvent is the chat:message event that shows item.
+func chatEvent(wsID string, item workspace.ChatItem) ChatEvent {
+	t, _ := workspace.ParseThread(item.Thread) // items carry their thread's own, valid name
+	return ChatEvent{Workspace: wsID, Item: item, Kind: t.Kind, Objective: writerObjective(t)}
+}
+
+// writerObjective is the objective a writer's thread writes, or "" for a chat.
+func writerObjective(t workspace.Thread) string {
+	if t.Kind == workspace.WriterKind {
+		return t.ID
+	}
+	return ""
 }
 
 // postFailure shows a problem in a thread as a red notice.
@@ -41,15 +64,15 @@ type transcript struct {
 	muted   bool                           // current turn was superseded by an answer/approval: drop trailing output until endTurn
 	current *workspace.ChatItem            // assistant message being streamed
 	tools   map[string]*workspace.ChatItem // running tool calls by id; nil if hidden
-	working events.Working                 // shown until the next message or tool call
+	working Working                        // shown until the next message or tool call
 }
 
-func newTranscript(w *workspace.Workspace, thread string) *transcript {
+func newTranscript(w *workspace.Workspace, thread workspace.Thread) *transcript {
 	return &transcript{
 		ws:      w,
-		thread:  thread,
+		thread:  thread.String(),
 		tools:   map[string]*workspace.ChatItem{},
-		working: events.Working{Workspace: w.ID, Thread: thread},
+		working: Working{Workspace: w.ID, Thread: thread.String(), Kind: thread.Kind, Objective: writerObjective(thread)},
 	}
 }
 
@@ -83,7 +106,7 @@ func (t *transcript) streamText(s string) {
 		t.current = &workspace.ChatItem{ID: uuid.New().String(), Thread: t.thread, Role: workspace.RoleAssistant, At: time.Now()}
 	}
 	t.current.Text += s
-	events.Emit(events.ChatMessage, events.Chat{Workspace: t.ws.ID, Item: *t.current})
+	events.Emit(ChatMessage, chatEvent(t.ws.ID, *t.current))
 }
 
 // showTool shows a tool call's progress in the chat, and saves it once done.
@@ -112,11 +135,11 @@ func (t *transcript) showTool(tool agent.Tool) {
 		return
 	}
 	item.Status = chatStatus[tool.Status]
-	events.Emit(events.ChatMessage, events.Chat{Workspace: t.ws.ID, Item: *item})
+	events.Emit(ChatMessage, chatEvent(t.ws.ID, *item))
 	// A failed call is the tutor's to recover from, not the learner's:
 	// the UI drops it, and it isn't saved.
 	if tool.Status == agent.ToolDone {
-		_ = t.ws.AppendChat(*item)
+		save(t.ws, *item)
 	}
 }
 
@@ -145,12 +168,12 @@ func (t *transcript) showWorking(thinking, preparing string) {
 		return
 	}
 	t.working.Thinking, t.working.Preparing = thinking, preparing
-	events.Emit(events.ThreadWorking, t.working)
+	events.Emit(ThreadWorking, t.working)
 }
 
 func (t *transcript) endText() {
 	if t.current != nil {
-		_ = t.ws.AppendChat(*t.current)
+		save(t.ws, *t.current)
 		t.current = nil
 	}
 }
@@ -177,8 +200,8 @@ func (t *transcript) supersedeTurn() {
 	for _, item := range t.tools {
 		if item != nil {
 			item.Status = workspace.ChatDone
-			_ = t.ws.AppendChat(*item)
-			events.Emit(events.ChatMessage, events.Chat{Workspace: t.ws.ID, Item: *item})
+			save(t.ws, *item)
+			events.Emit(ChatMessage, chatEvent(t.ws.ID, *item))
 		}
 	}
 	clear(t.tools)
@@ -202,7 +225,7 @@ func (t *transcript) endTurn() {
 		for _, item := range t.tools {
 			if item != nil {
 				item.Status = workspace.ChatDone
-				_ = t.ws.AppendChat(*item)
+				save(t.ws, *item)
 			}
 		}
 		clear(t.tools)

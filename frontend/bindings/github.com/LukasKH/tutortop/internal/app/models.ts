@@ -3,7 +3,10 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import * as events$0 from "../events/models.js";
+import * as threads$0 from "../agent/threads/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as mcp$0 from "../mcp/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as workspace$0 from "../workspace/models.js";
@@ -39,6 +42,12 @@ export enum FeedbackChip {
 };
 
 /**
+ * SandboxEvent is the payload of SandboxChanged.
+ */
+export interface SandboxEvent {
+}
+
+/**
  * WorkspaceSnapshot is everything the workspace screen shows, read at one
  * moment. The frontend keeps it current with events until the next one.
  */
@@ -70,18 +79,19 @@ export interface WorkspaceSnapshot {
     "questions": workspace$0.Questions | null;
 
     /**
-     * thread -> its tutor or writer is working
+     * the threads whose tutor or writer is working, by name
      */
-    "busy": { [_ in string]?: boolean } | null;
+    "busy": { [_ in string]?: threads$0.Busy } | null;
 
     /**
      * Checks are writers' latest sandbox checks of new tasks, by objective.
      */
-    "checks": { [_ in string]?: events$0.SandboxCheck } | null;
+    "checks": { [_ in string]?: mcp$0.SandboxCheck } | null;
 
     /**
-     * Seq is when Busy and Checks were read, in the sequence that numbers
-     * busy and check events: one with a higher Seq happened after.
+     * Seq is when Busy, Checks and Questions were read, in the sequence that
+     * numbers busy, check and question events: one with a higher Seq happened
+     * after.
      */
     "seq": number;
 }

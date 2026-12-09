@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/LukasKH/tutortop/internal/events"
 	"github.com/LukasKH/tutortop/internal/workspace"
@@ -17,8 +18,8 @@ import (
 //
 // A writer runs as a threadAgent like any thread (agents.go), with four
 // differences: it starts a fresh conversation, it takes no second message
-// while it's busy, it ends once it has nothing left to do, and its MCP tools
-// publish lessons and tasks (internal/mcp).
+// while it's busy, it ends once it has nothing left to do (policyFor), and its
+// MCP tools publish lessons and tasks (internal/mcp).
 
 // Writers start objectives' writers, on the thread agents.
 type Writers struct {
@@ -118,6 +119,136 @@ func (wr *Writers) Write(w *workspace.Workspace, o workspace.Objective, why stri
 	}
 }
 
+// endWriters stops every running writer for wsID, drops their MCP endpoints,
+// and returns the objective IDs that were being written so RewriteAfter can
+// restart requested writes (such as "Write it now") alongside cleared ones.
+func (ag *Agents) endWriters(wsID string) []string {
+	ag.mu.Lock()
+	var stopped []string
+	for key, ta := range ag.agents {
+		if key.ws == wsID && ta.thread.Kind == workspace.WriterKind {
+			stopped = append(stopped, ta.thread.ID)
+			ag.end(ta)
+		}
+	}
+	ag.mu.Unlock()
+	ag.mcp.ForgetWriters(wsID)
+	return stopped
+}
+
+// watchWriter ends a writer that shows no sign of life for ta.idle: no event
+// from its CLI and no running sandbox check.
+func (ag *Agents) watchWriter(ctx context.Context, w *workspace.Workspace, ta *threadAgent) {
+	t := time.NewTimer(ta.idle)
+	defer t.Stop()
+	rearm := func() {
+		if ta.checks.Load() > 0 {
+			t.Stop()
+			return
+		}
+		t.Reset(max(0, ta.idle-ta.idleTime()))
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ta.watchCh:
+			rearm()
+		case <-t.C:
+			if ag.stalled(w, ta) {
+				return
+			}
+			rearm()
+		}
+	}
+}
+
+// stalled ends a writer its watchdog found stuck, and says why in its
+// thread, which the objective's page shows. Posting before end() under ag.mu
+// orders the notice ahead of busy:false so a quick retry clears it cleanly.
+// It reports whether the writer is done (ended now or already gone).
+func (ag *Agents) stalled(w *workspace.Workspace, ta *threadAgent) bool {
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	if ag.agents[ta.key] != ta {
+		return true
+	}
+	if ta.checks.Load() > 0 || ta.idleTime() < ta.idle {
+		return false // raced with alive() or a sandbox check
+	}
+	postFailure(w, ta.key.name, "The writer stopped making progress, so it was stopped.")
+	ag.end(ta)
+	return true
+}
+
+// finishWriterTurn verifies that a writer published both parts of its
+// objective. If it published only one part (e.g. the lesson without the
+// exercise), it nudges the same session once to publish the missing part; if
+// anything is still missing afterwards, it posts a failure notice so the UI
+// prompts the learner to retry instead of silently leaving it unwritten.
+func (ag *Agents) finishWriterTurn(ctx context.Context, w *workspace.Workspace, ta *threadAgent) error {
+	missingLesson, missingTask := writerMissing(w, ta.thread.ID)
+	if !missingLesson && !missingTask {
+		return nil
+	}
+	if missingLesson != missingTask {
+		nudge := "[app] You published the lesson, but not the exercise yet. Call create_task now."
+		if missingLesson {
+			nudge = "[app] You published the exercise, but not the lesson yet. Call create_lesson now."
+		}
+		ta.tr.startTurn()
+		err := ta.cli.Prompt(ctx, nudge, nil)
+		ta.tr.endTurn()
+		if err != nil || ctx.Err() != nil {
+			return err
+		}
+		missingLesson, missingTask = writerMissing(w, ta.thread.ID)
+	}
+	if missingLesson || missingTask {
+		postFailure(w, ta.key.name, missingWriterMessage(missingLesson, missingTask))
+	}
+	return nil
+}
+
+// alive records a sign of life from a writer's CLI.
+func (ta *threadAgent) alive() {
+	if ta.watchCh == nil {
+		return
+	}
+	ta.lastAlive.Store(int64(time.Since(ta.started)))
+	ta.pingWatch()
+}
+
+// pauseWatch pauses a writer's watchdog while a sandbox check runs.
+func (ta *threadAgent) pauseWatch() {
+	if ta.watchCh == nil {
+		return
+	}
+	ta.checks.Add(1)
+	ta.pingWatch()
+}
+
+// resumeWatch resumes a writer's watchdog once a sandbox check finishes.
+func (ta *threadAgent) resumeWatch() {
+	if ta.watchCh == nil {
+		return
+	}
+	ta.lastAlive.Store(int64(time.Since(ta.started)))
+	ta.checks.Add(-1)
+	ta.pingWatch()
+}
+
+func (ta *threadAgent) pingWatch() {
+	select {
+	case ta.watchCh <- struct{}{}:
+	default:
+	}
+}
+
+func (ta *threadAgent) idleTime() time.Duration {
+	return time.Since(ta.started) - time.Duration(ta.lastAlive.Load())
+}
+
 // writerHolds keeps each workspace's writers from opening their CLIs while
 // one or more holds on it are outstanding. A writer checks when it's about to
 // open, not when it's queued, so it waits for every rewrite pending then,
@@ -171,5 +302,42 @@ func (h *writerHolds) wait(ctx context.Context, wsID string) bool {
 		case <-wh.released:
 			// Another rewrite may have started since: check again.
 		}
+	}
+}
+
+// writerMissing reports whether an unpassed objective in w's curriculum is
+// missing a lesson or an exercise.
+func writerMissing(w *workspace.Workspace, objectiveID string) (missingLesson, missingTask bool) {
+	cur, err := w.Curriculum()
+	if err != nil || cur == nil {
+		return false, false
+	}
+	if _, _, ok := cur.Objective(objectiveID); !ok {
+		return false, false
+	}
+	p := w.Progress()
+	op := p.Objectives[objectiveID]
+	if op.Status == workspace.ObjectivePassed {
+		return false, false
+	}
+	lessons, _ := w.Lessons()
+	hasLesson := false
+	for _, l := range lessons {
+		if l.Objective == objectiveID {
+			hasLesson = true
+			break
+		}
+	}
+	return !hasLesson, len(op.Tasks) == 0
+}
+
+func missingWriterMessage(missingLesson, missingTask bool) string {
+	switch {
+	case missingLesson && missingTask:
+		return "The writer finished without publishing the lesson or exercise."
+	case missingLesson:
+		return "The writer finished without publishing the lesson."
+	default:
+		return "The writer finished without publishing the exercise."
 	}
 }

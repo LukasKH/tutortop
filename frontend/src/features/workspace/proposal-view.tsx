@@ -46,7 +46,7 @@ export function ProposalView({ proposal, current, progress, mission, resources =
   const added = [...after].filter((id) => !before.has(id)).length;
   const kept = after.size - added;
   const moved = movedModules(current, proposal);
-  const moduleCount = (proposal.modules ?? []).length;
+  const moduleCount = proposal.modules.length;
 
   return (
     <Page>
@@ -74,7 +74,7 @@ export function ProposalView({ proposal, current, progress, mission, resources =
                 ].join(" · ")}
               </p>
               <ModuleList className="mt-5">
-                {(proposal.modules ?? []).map((m) => (
+                {proposal.modules.map((m) => (
                   <ModuleItem
                     key={m.id}
                     heading={
@@ -84,7 +84,7 @@ export function ProposalView({ proposal, current, progress, mission, resources =
                       </>
                     }
                   >
-                    {(m.objectives ?? []).map((o) => {
+                    {m.objectives.map((o) => {
                       const isNew = !!current && !before.has(o.id);
                       const renamed = !!current && before.has(o.id) && before.get(o.id) !== o.title;
                       const done = objectives[o.id]?.status === ObjectiveStatus.ObjectivePassed;
@@ -170,7 +170,7 @@ function Tag(props: { title?: string; children: string }) {
  */
 function movedModules(current: Curriculum | null, proposal: Curriculum): Set<string> {
   const oldIndex = new Map((current?.modules ?? []).map((m, i) => [m.id, i]));
-  const common = (proposal.modules ?? []).filter((m) => oldIndex.has(m.id)).map((m) => m.id);
+  const common = proposal.modules.filter((m) => oldIndex.has(m.id)).map((m) => m.id);
   // Longest increasing subsequence of old positions, O(n²) is plenty here.
   const best: number[] = common.map(() => 1);
   const prev: number[] = common.map(() => -1);

@@ -235,7 +235,7 @@ func (r *Runner) exec(ctx context.Context, tc Toolchain, script string, files Fi
 	cmd := r.command(ctx, append(args, tc.Image, "sh", "-c", "tar -xf - && "+script)...)
 	// Killing the docker client doesn't stop the container, so remove it too.
 	cmd.Cancel = func() error {
-		_ = r.command(context.Background(), "rm", "-f", name).Run()
+		_ = r.command(context.Background(), "rm", "-f", name).Run() // the container may be gone already
 		return cmd.Process.Kill()
 	}
 	cmd.WaitDelay = 5 * time.Second

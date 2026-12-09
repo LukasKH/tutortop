@@ -20,7 +20,7 @@ func TestSendMessageWithImages(t *testing.T) {
 	plan := workspace.PlanThread.String()
 
 	// Only a picture, no words.
-	if err := chat.SendMessage(w.ID, " ", plan, [][]byte{png}); err != nil {
+	if err := chat.SendMessage(w.ID, plan, " ", [][]byte{png}); err != nil {
 		t.Fatal(err)
 	}
 	turn := fake.next(t)
@@ -44,14 +44,30 @@ func TestSendMessageWithImages(t *testing.T) {
 	for i := range tooMany {
 		tooMany[i] = png
 	}
-	if err := chat.SendMessage(w.ID, "look", plan, tooMany); err == nil {
+	if err := chat.SendMessage(w.ID, plan, "look", tooMany); err == nil {
 		t.Error("sent a message with too many images")
 	}
-	if err := chat.SendMessage(w.ID, "look", plan, [][]byte{[]byte("%PDF-1.7")}); err == nil {
+	if err := chat.SendMessage(w.ID, plan, "look", [][]byte{[]byte("%PDF-1.7")}); err == nil {
 		t.Error("sent a message with a PDF")
 	}
 	if items, _ := chat.Chat(w.ID, plan); len(items) != 1 {
 		t.Errorf("chat %+v, want nothing posted for the refused messages", items)
+	}
+}
+
+// A hint the attempt log can't record isn't asked for: it would count against
+// mastery without showing in progress.
+func TestUnrecordedHintIsNotSent(t *testing.T) {
+	ag, _, w := newHeldAgents(t)
+	chat := NewChatService(&workspace.Store{Root: filepath.Dir(w.Dir)}, ag)
+	if err := os.MkdirAll(filepath.Join(w.Dir, ".tutortop", "attempts.jsonl"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := chat.RequestHint(w.ID, "0001-a", 1); err == nil {
+		t.Fatal("RequestHint succeeded without recording the hint")
+	}
+	if items, _ := chat.Chat(w.ID, workspace.TaskThread("0001-a").String()); len(items) != 0 {
+		t.Fatalf("chat %+v, want no hint request", items)
 	}
 }
 

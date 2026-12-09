@@ -58,7 +58,7 @@ export function Focus(uri: string): $CancellablePromise<void> {
 /**
  * Install downloads the latest Copilot language server for this computer,
  * about 120 MB, replacing any installed one. When it ends, it emits
- * events.CopilotInstalled too, for a Settings screen opened in the meantime.
+ * Installed too, for a Settings screen opened in the meantime.
  */
 export function Install(): $CancellablePromise<$models.Setup> {
     return $Call.ByID(2042539072);

@@ -45,8 +45,8 @@ export function CreateWorkspace(title: string, icon: string): $CancellablePromis
  * DeleteWorkspace stops the workspace's agents and language servers, then
  * deletes its files and its runs' cache for good.
  */
-export function DeleteWorkspace(id: string): $CancellablePromise<void> {
-    return $Call.ByID(1728258493, id);
+export function DeleteWorkspace(wsID: string): $CancellablePromise<void> {
+    return $Call.ByID(1728258493, wsID);
 }
 
 export function ListWorkspaces(): $CancellablePromise<workspace$0.Summary[] | null> {
@@ -74,8 +74,8 @@ export function SaveNotes(wsID: string, notes: string): $CancellablePromise<void
     return $Call.ByID(3851583851, wsID, notes);
 }
 
-export function Workspace(id: string): $CancellablePromise<$models.WorkspaceSnapshot> {
-    return $Call.ByID(3546194472, id);
+export function Workspace(wsID: string): $CancellablePromise<$models.WorkspaceSnapshot> {
+    return $Call.ByID(3546194472, wsID);
 }
 
 /**

@@ -28,6 +28,14 @@ func TestMigratePrivate(t *testing.T) {
 	if _, err := s.Open(w.ID); !errors.Is(err, workspace.ErrNeedsMigration) {
 		t.Fatalf("Open before migration = %v, want ErrNeedsMigration", err)
 	}
+	// Home still lists it, saying why it can't be opened; a folder that isn't a
+	// workspace isn't listed.
+	if err := os.Mkdir(filepath.Join(s.Root, "not-a-workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := s.List(); err != nil || len(list) != 1 || list[0].ID != w.ID || !strings.Contains(list[0].Problem, "could not be migrated") {
+		t.Fatalf("List() before migration = %+v, %v; want %s with its problem", list, err, w.ID)
+	}
 
 	// A folder belonging to another workspaces root must be left alone.
 	otherLegacy := filepath.Join(s.LegacyPrivateRoot, "other-root-topic")
@@ -39,6 +47,9 @@ func TestMigratePrivate(t *testing.T) {
 		t.Fatalf("MigratePrivate() error = %v", err)
 	}
 	assertMigratedWorkspace(t, s, w, lesson.ID, task.ID, lastRun)
+	if list, _ := s.List(); len(list) != 1 || list[0].Problem != "" {
+		t.Fatalf("List() after migration = %+v, want it openable", list)
+	}
 
 	if _, err := os.Stat(filepath.Join(s.LegacyPrivateRoot, w.ID)); !os.IsNotExist(err) {
 		t.Errorf("legacy folder still exists after migration: %v", err)
@@ -161,7 +172,7 @@ func assertMigratedWorkspace(t *testing.T, s *workspace.Store, w *workspace.Work
 	if d, err := reopened.Lesson(lessonID); err != nil || len(d.Quiz) != 3 {
 		t.Fatalf("Lesson after migration = %+v, %v", d, err)
 	}
-	if job, err := reopened.Job(taskID, workspace.CheckSubmit); err != nil || len(job.Tests) == 0 || len(job.HiddenTests) == 0 {
+	if job, err := reopened.Job(taskID, workspace.RunSubmit); err != nil || len(job.Tests) == 0 || len(job.HiddenTests) == 0 {
 		t.Fatalf("Job after migration = %+v, %v", job, err)
 	}
 	if got, ok := reopened.LastRun(taskID); !ok || !reflect.DeepEqual(got, lastRun) {

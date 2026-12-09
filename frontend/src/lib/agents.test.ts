@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, test, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
-import type { Check, Environment, Model, Prefs } from "@/lib/api";
+import { ProviderID, type Diagnosis, type Environment, type Model, type Prefs } from "@/lib/api";
 
 // The backend's settings service, faked. Each test loads a fresh agents module, so its session cache starts empty.
 const { service } = vi.hoisted(() => ({
-  service: { Models: vi.fn(), Check: vi.fn(), Environment: vi.fn() },
+  service: { Models: vi.fn(), Diagnose: vi.fn(), Environment: vi.fn() },
 }));
-vi.mock("@/lib/api", () => ({ SettingsService: service }));
+vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), SettingsService: service }));
 
 let agents: typeof import("@/lib/agents");
 
@@ -19,39 +19,39 @@ beforeEach(async () => {
 
 const model = (id: string): Model => ({ id, name: id, efforts: [] });
 const env = (path: string): Environment => ({
-  providers: [{ id: "codex", name: "Codex", binary: "codex", installed: true, path }],
+  providers: [{ id: ProviderID.Codex, name: "Codex", binary: "codex", installed: true, path }],
   sandboxOk: true,
   root: "",
   defaultRoot: "",
   rootFromEnv: false,
 });
-const prefs = (over: Partial<Prefs> = {}): Prefs => ({ agent: "codex", models: null, agents: null, copilot: false, ...over });
+const prefs = (over: Partial<Prefs> = {}): Prefs => ({ agent: ProviderID.Codex, models: null, agents: null, copilot: false, ...over });
 
 test("models load once per agent, and callers asking meanwhile share the request", async () => {
   service.Models.mockImplementation(async (agent: string) => [model(`${agent}-1`)]);
-  const [a, b] = await Promise.all([agents.loadModels("codex"), agents.loadModels("codex")]);
+  const [a, b] = await Promise.all([agents.loadModels(ProviderID.Codex), agents.loadModels(ProviderID.Codex)]);
   expect(a).toEqual([model("codex-1")]);
   expect(b).toBe(a);
-  expect(await agents.loadModels("codex")).toBe(a);
-  expect(await agents.loadModels("claude")).toEqual([model("claude-1")]);
+  expect(await agents.loadModels(ProviderID.Codex)).toBe(a);
+  expect(await agents.loadModels(ProviderID.Claude)).toEqual([model("claude-1")]);
   expect(service.Models).toHaveBeenCalledTimes(2);
 });
 
 test("a check runs once for callers asking meanwhile, and its models replace the loaded ones", async () => {
   service.Models.mockResolvedValue([model("old")]);
-  await agents.loadModels("codex");
-  let answer!: (c: Check) => void;
-  service.Check.mockReturnValue(new Promise<Check>((r) => (answer = r)));
-  const checking = renderHook(() => agents.useChecking("codex"));
+  await agents.loadModels(ProviderID.Codex);
+  let answer!: (c: Diagnosis) => void;
+  service.Diagnose.mockReturnValue(new Promise<Diagnosis>((r) => (answer = r)));
+  const checking = renderHook(() => agents.useDiagnosing(ProviderID.Codex));
 
-  let first!: Promise<Check>;
-  let second!: Promise<Check>;
+  let first!: Promise<Diagnosis>;
+  let second!: Promise<Diagnosis>;
   act(() => {
-    first = agents.checkAgent("codex", "/bin/codex");
-    second = agents.checkAgent("codex", "/bin/codex");
+    first = agents.diagnoseAgent(ProviderID.Codex, "/bin/codex");
+    second = agents.diagnoseAgent(ProviderID.Codex, "/bin/codex");
   });
   expect(second).toBe(first);
-  expect(service.Check).toHaveBeenCalledTimes(1);
+  expect(service.Diagnose).toHaveBeenCalledTimes(1);
   expect(checking.result.current).toBe(true);
 
   await act(async () => {
@@ -59,35 +59,35 @@ test("a check runs once for callers asking meanwhile, and its models replace the
     await first;
   });
   expect(checking.result.current).toBe(false);
-  expect(await agents.loadModels("codex")).toEqual([model("new")]);
+  expect(await agents.loadModels(ProviderID.Codex)).toEqual([model("new")]);
   expect(service.Models).toHaveBeenCalledTimes(1);
 });
 
 test("a check with a problem drops the agent's models, so they're asked again", async () => {
   service.Models.mockResolvedValue([model("old")]);
-  await agents.loadModels("codex");
-  service.Check.mockResolvedValue({ problem: "not signed in" });
-  await agents.checkAgent("codex", "/bin/codex");
+  await agents.loadModels(ProviderID.Codex);
+  service.Diagnose.mockResolvedValue({ problem: "not signed in" });
+  await agents.diagnoseAgent(ProviderID.Codex, "/bin/codex");
 
-  const models = renderHook(() => agents.useModels("codex"));
+  const models = renderHook(() => agents.useModels(ProviderID.Codex));
   expect(models.result.current).toBeNull();
   service.Models.mockResolvedValue([model("again")]);
-  expect(await agents.loadModels("codex")).toEqual([model("again")]);
+  expect(await agents.loadModels(ProviderID.Codex)).toEqual([model("again")]);
 });
 
 test("models are dropped when the agent's CLI moves", async () => {
   service.Environment.mockResolvedValue(env("/old/codex"));
   await agents.checkEnvironment();
   service.Models.mockResolvedValue([model("old")]);
-  await agents.loadModels("codex");
+  await agents.loadModels(ProviderID.Codex);
 
   await agents.checkEnvironment(); // same CLI: kept
-  expect(await agents.loadModels("codex")).toEqual([model("old")]);
+  expect(await agents.loadModels(ProviderID.Codex)).toEqual([model("old")]);
 
   service.Environment.mockResolvedValue(env("/new/codex"));
   await agents.checkEnvironment();
   service.Models.mockResolvedValue([model("new")]);
-  expect(await agents.loadModels("codex")).toEqual([model("new")]);
+  expect(await agents.loadModels(ProviderID.Codex)).toEqual([model("new")]);
   expect(service.Models).toHaveBeenCalledTimes(2);
 });
 
@@ -95,18 +95,18 @@ test("out-of-order checkEnvironment replies don't overwrite a newer path, and mo
   service.Environment.mockResolvedValueOnce(env("/old/codex"));
   await agents.checkEnvironment();
 
-  let resolveCheck!: (c: Check) => void;
-  service.Check.mockReturnValueOnce(new Promise<Check>((r) => (resolveCheck = r)));
+  let resolveCheck!: (c: Diagnosis) => void;
+  service.Diagnose.mockReturnValueOnce(new Promise<Diagnosis>((r) => (resolveCheck = r)));
   let resolveModels!: (m: Model[]) => void;
   service.Models.mockReturnValueOnce(new Promise<Model[]>((r) => (resolveModels = r)));
 
-  const checking = renderHook(() => agents.useChecking("codex"));
-  const models = renderHook(() => agents.useModels("codex"));
-  let checkPromise!: Promise<Check>;
+  const checking = renderHook(() => agents.useDiagnosing(ProviderID.Codex));
+  const models = renderHook(() => agents.useModels(ProviderID.Codex));
+  let checkPromise!: Promise<Diagnosis>;
   let loadPromise!: Promise<Model[]>;
   act(() => {
-    checkPromise = agents.checkAgent("codex", "/old/codex");
-    loadPromise = agents.loadModels("codex");
+    checkPromise = agents.diagnoseAgent(ProviderID.Codex, "/old/codex");
+    loadPromise = agents.loadModels(ProviderID.Codex);
   });
   expect(checking.result.current).toBe(true);
 
@@ -120,12 +120,12 @@ test("out-of-order checkEnvironment replies don't overwrite a newer path, and mo
 
   // Newer reply: CLI moved to a broken path (no longer installed).
   await act(async () => {
-    resolveFast({ ...env(""), providers: [{ id: "codex", name: "Codex", binary: "codex", installed: false, path: "" }] });
+    resolveFast({ ...env(""), providers: [{ id: ProviderID.Codex, name: "Codex", binary: "codex", installed: false, path: "" }] });
     await fast;
   });
   expect(checking.result.current).toBe(false);
 
-  // Older checkEnvironment, checkAgent, and loadModels resolving later must not write back stale data.
+  // Older checkEnvironment, diagnoseAgent, and loadModels resolving later must not write back stale data.
   await act(async () => {
     resolveSlow(env("/old/codex"));
     resolveCheck({ models: [model("stale-check")] });
@@ -136,18 +136,18 @@ test("out-of-order checkEnvironment replies don't overwrite a newer path, and mo
   expect(models.result.current).toBeNull();
 });
 
-test("a newer checkAgent supersedes an older one for another path", async () => {
-  let resolveOld!: (c: Check) => void;
-  let resolveNew!: (c: Check) => void;
-  service.Check.mockReturnValueOnce(new Promise<Check>((r) => (resolveOld = r))).mockReturnValueOnce(new Promise<Check>((r) => (resolveNew = r)));
-  const checking = renderHook(() => agents.useChecking("codex"));
-  const models = renderHook(() => agents.useModels("codex"));
+test("a newer diagnoseAgent supersedes an older one for another path", async () => {
+  let resolveOld!: (c: Diagnosis) => void;
+  let resolveNew!: (c: Diagnosis) => void;
+  service.Diagnose.mockReturnValueOnce(new Promise<Diagnosis>((r) => (resolveOld = r))).mockReturnValueOnce(new Promise<Diagnosis>((r) => (resolveNew = r)));
+  const checking = renderHook(() => agents.useDiagnosing(ProviderID.Codex));
+  const models = renderHook(() => agents.useModels(ProviderID.Codex));
 
-  let oldP!: Promise<Check>;
-  let newP!: Promise<Check>;
+  let oldP!: Promise<Diagnosis>;
+  let newP!: Promise<Diagnosis>;
   act(() => {
-    oldP = agents.checkAgent("codex", "/old/codex");
-    newP = agents.checkAgent("codex", "/new/codex");
+    oldP = agents.diagnoseAgent(ProviderID.Codex, "/old/codex");
+    newP = agents.diagnoseAgent(ProviderID.Codex, "/new/codex");
   });
 
   await act(async () => {
@@ -167,9 +167,9 @@ test("a newer checkAgent supersedes an older one for another path", async () => 
 
 test("agents switched off leave the picker, except the tutor's own", () => {
   const s = prefs({ agents: { claude: { off: true, path: "" }, codex: { off: true, path: "" } } });
-  expect(agents.agentOn(s, "claude")).toBe(false);
-  expect(agents.agentOn(s, "codex")).toBe(true);
-  expect(agents.agentOn(s, "antigravity")).toBe(true);
+  expect(agents.agentOn(s, ProviderID.Claude)).toBe(false);
+  expect(agents.agentOn(s, ProviderID.Codex)).toBe(true);
+  expect(agents.agentOn(s, ProviderID.Antigravity)).toBe(true);
 });
 
 test("the tutor's label names the agent, model and reasoning", () => {

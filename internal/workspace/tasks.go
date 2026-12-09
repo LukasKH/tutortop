@@ -128,14 +128,9 @@ func (w *Workspace) ValidateSpec(spec TaskSpec) (TaskSpec, sandbox.Toolchain, er
 	return spec, tc, spec.check(tc, lang)
 }
 
-// SaveTask writes a task that already passed the quality gate, with the
-// names of its tests as the gate saw them.
-func (w *Workspace) SaveTask(spec TaskSpec, lang string, names sandbox.TestNames) (TaskInfo, error) {
-	return w.SaveTaskForGen(spec, lang, names, 0)
-}
-
-// SaveTaskForGen writes a task if gen is 0 or matches the workspace's current
-// writer generation, rejecting saves from stopped writers.
+// SaveTaskForGen writes a task that already passed the quality gate, with the
+// names of its tests as the gate saw them, if gen is 0 or matches the
+// workspace's current writer generation, rejecting saves from stopped writers.
 func (w *Workspace) SaveTaskForGen(spec TaskSpec, lang string, names sandbox.TestNames, gen uint64) (TaskInfo, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -143,7 +138,7 @@ func (w *Workspace) SaveTaskForGen(spec TaskSpec, lang string, names sandbox.Tes
 		return TaskInfo{}, ErrStaleWriter
 	}
 
-	tasks, err := w.Tasks()
+	tasks, err := w.taskInfos()
 	if err != nil {
 		return TaskInfo{}, err
 	}
@@ -193,8 +188,8 @@ func (w *Workspace) SaveTaskForGen(spec TaskSpec, lang string, names sandbox.Tes
 	return info, nil
 }
 
-// Tasks lists the tasks in order: names start with the task number.
-func (w *Workspace) Tasks() ([]TaskInfo, error) {
+// taskInfos lists the tasks in order: names start with the task number.
+func (w *Workspace) taskInfos() ([]TaskInfo, error) {
 	return readEach[TaskInfo](w.path("tasks"), "task.yaml")
 }
 
@@ -209,7 +204,7 @@ func (w *Workspace) Task(id string) (TaskDetail, error) {
 	if d.Tests, err = readFiles(w.path("tasks", id, "tests")); err != nil {
 		return d, err
 	}
-	if d.Work, err = w.Work(id); err != nil {
+	if d.Work, err = readFiles(w.path("tasks", id, "work")); err != nil {
 		return d, err
 	}
 	tc, err := w.Toolchain(info.Language)
@@ -222,11 +217,6 @@ func (w *Workspace) Task(id string) (TaskDetail, error) {
 	h := w.history()
 	d.Passed, d.HintLevel = h.passed[id], h.hints[id].Highest
 	return d, nil
-}
-
-// Work returns the learner's current code.
-func (w *Workspace) Work(id string) (sandbox.Files, error) {
-	return readFiles(w.path("tasks", id, "work"))
 }
 
 // SaveWork stores the learner's code. Only the task's editable files are accepted.
@@ -273,17 +263,17 @@ func (w *Workspace) ResetWork(id string) error {
 	return nil
 }
 
-// CheckMode controls which tests Job includes.
-type CheckMode int
+// RunMode controls which tests Job includes.
+type RunMode int
 
 const (
-	CheckVisible CheckMode = iota // Run: visible tests only
-	CheckSubmit                   // Submit: visible and hidden tests
+	RunVisible RunMode = iota // Run: visible tests only
+	RunSubmit                 // Submit: visible and hidden tests
 )
 
-// Job builds a check run for the learner's current code. CheckSubmit also
+// Job builds a test run for the learner's current code. RunSubmit also
 // includes the hidden tests.
-func (w *Workspace) Job(id string, mode CheckMode) (sandbox.Job, error) {
+func (w *Workspace) Job(id string, mode RunMode) (sandbox.Job, error) {
 	info, err := w.taskInfo(id)
 	if err != nil {
 		return sandbox.Job{}, err
@@ -294,15 +284,15 @@ func (w *Workspace) Job(id string, mode CheckMode) (sandbox.Job, error) {
 	if job.Toolchain, err = w.Toolchain(info.Language); err != nil {
 		return job, err
 	}
-	if job.Solution, err = w.Work(id); err != nil {
+	if job.Solution, err = readFiles(w.path("tasks", id, "work")); err != nil {
 		return job, err
 	}
 	if job.Tests, err = readFiles(w.path("tasks", id, "tests")); err != nil {
 		return job, err
 	}
 	switch mode {
-	case CheckVisible:
-	case CheckSubmit:
+	case RunVisible:
+	case RunSubmit:
 		if job.HiddenTests, err = readFiles(w.private("tasks", id, "hidden")); err != nil {
 			return job, err
 		}

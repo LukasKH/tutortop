@@ -42,7 +42,17 @@ export interface RemoteWorkspace {
 }
 
 /**
- * SyncState describes a workspace's current GitHub sync state.
+ * SyncEvent is the payload of SyncChanged. Status is set for a single workspace
+ * update, Deleted names a removed workspace, and both empty signals an account
+ * or sync mode change.
+ */
+export interface SyncEvent {
+    "status"?: WorkspaceStatus | null;
+    "deleted"?: string;
+}
+
+/**
+ * SyncState is where a workspace's GitHub sync is.
  */
 export enum SyncState {
     /**

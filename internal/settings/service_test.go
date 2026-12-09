@@ -28,7 +28,7 @@ func TestModelsShareOneProbe(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	p, _ := agent.Lookup(string(agent.Codex))
+	p, _ := agent.Lookup(agent.Codex)
 	c := newModelCache()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -76,7 +76,7 @@ func TestModelsShareOneProbe(t *testing.T) {
 
 // A check that finds a problem evicts cached models for that CLI so Models
 // asks again instead of serving the old list.
-func TestCheckEvictsCachedModelsOnProblem(t *testing.T) {
+func TestDiagnoseEvictsCachedModelsOnProblem(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake CLI is a shell script")
 	}
@@ -90,18 +90,18 @@ func TestCheckEvictsCachedModelsOnProblem(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := NewService(store, nil, dir)
-	p, _ := agent.Lookup(string(agent.Codex))
+	p, _ := agent.Lookup(agent.Codex)
 	svc.models.put(p, bin, []agent.Model{{ID: "old", Name: "Old"}})
 
-	got, err := svc.Check(t.Context(), "codex")
+	got, err := svc.Diagnose(t.Context(), "codex")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Problem == "" {
-		t.Fatal("Check reported no problem for a broken CLI")
+		t.Fatal("Diagnose reported no problem for a broken CLI")
 	}
 	if _, err := svc.Models(t.Context(), "codex"); err == nil {
-		t.Error("Models succeeded from cache after Check found a problem")
+		t.Error("Models succeeded from cache after Diagnose found a problem")
 	}
 }
 
@@ -122,7 +122,7 @@ func TestEnvironmentUsesCustomAgentPath(t *testing.T) {
 	svc := NewService(store, &sandbox.Runner{}, dir)
 	env := svc.Environment()
 	for _, p := range env.Providers {
-		if p.ID == string(agent.Codex) {
+		if p.ID == agent.Codex {
 			if !p.Installed || p.Path != bin {
 				t.Fatalf("codex status = %+v, want installed at %q", p, bin)
 			}

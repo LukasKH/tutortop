@@ -7,7 +7,25 @@ import type { Events } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import type * as threads$0 from "../../../../LukasKH/tutortop/internal/agent/threads/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import type * as app$0 from "../../../../LukasKH/tutortop/internal/app/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import type * as copilot$0 from "../../../../LukasKH/tutortop/internal/copilot/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import type * as editor$0 from "../../../../LukasKH/tutortop/internal/editor/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import type * as events$0 from "../../../../LukasKH/tutortop/internal/events/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import type * as github$0 from "../../../../LukasKH/tutortop/internal/github/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import type * as mcp$0 from "../../../../LukasKH/tutortop/internal/mcp/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import type * as update$0 from "../../../../LukasKH/tutortop/internal/update/models.js";
@@ -15,18 +33,18 @@ import type * as update$0 from "../../../../LukasKH/tutortop/internal/update/mod
 declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
-            "chat:message": events$0.Chat;
-            "check:status": events$0.Check;
-            "copilot:installed": events$0.Install;
+            "chat:message": threads$0.ChatEvent;
+            "check:status": threads$0.CheckEvent;
+            "copilot:installed": copilot$0.InstallEvent;
             "curriculum:proposed": events$0.Workspace;
-            "lesson:published": events$0.Lesson;
-            "lsp:message": events$0.LSP;
-            "questions:asked": events$0.Questions;
-            "sandbox:changed": events$0.Sandbox;
-            "sync:changed": events$0.Sync;
-            "task:published": events$0.Task;
-            "thread:busy": events$0.Busy;
-            "thread:working": events$0.Working;
+            "lesson:published": mcp$0.LessonEvent;
+            "lsp:message": editor$0.LSPEvent;
+            "questions:changed": threads$0.QuestionsEvent;
+            "sandbox:changed": app$0.SandboxEvent;
+            "sync:changed": github$0.SyncEvent;
+            "task:published": mcp$0.TaskEvent;
+            "thread:busy": threads$0.Busy;
+            "thread:working": threads$0.Working;
             "update:changed": update$0.State;
             "workspace:changed": events$0.Workspace;
         }

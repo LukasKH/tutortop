@@ -39,9 +39,9 @@ export const LessonPublished = "lesson:published";
 export const LspMessage = "lsp:message";
 
 /**
- * Name of the custom event "questions:asked".
+ * Name of the custom event "questions:changed".
  */
-export const QuestionsAsked = "questions:asked";
+export const QuestionsChanged = "questions:changed";
 
 /**
  * Name of the custom event "sandbox:changed".
