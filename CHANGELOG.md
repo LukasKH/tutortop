@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.15](https://github.com/LukasKH/tutortop/compare/v0.2.14...v0.2.15) (2026-12-09)
+
+
+### Features
+
+* **sandbox:** show what each test printed under its result ([#57](https://github.com/LukasKH/tutortop/issues/57)) ([3168c8a](https://github.com/LukasKH/tutortop/commit/3168c8ad9253e76d8078d1c981681790b4349aaf))
+* **setup:** add an optional "Anything else?" box to the setup questions ([#60](https://github.com/LukasKH/tutortop/issues/60)) ([804667d](https://github.com/LukasKH/tutortop/commit/804667d8f979e9668a6607de38fea5133c459d62))
+
+
+### Bug Fixes
+
+* **feedback:** clear unsolved work as soon as regeneration is requested ([#55](https://github.com/LukasKH/tutortop/issues/55)) ([7490612](https://github.com/LukasKH/tutortop/commit/74906124ff8760c0678e3b3a5c48c28afab40fb1))
+* **frontend:** bump dompurify override to 3.5 for GHSA-hrxw-jjj6-2g2j ([#58](https://github.com/LukasKH/tutortop/issues/58)) ([c686d41](https://github.com/LukasKH/tutortop/commit/c686d41466f2bdeca0b844b48da98ccb037bf688))
+
 ## [0.2.14](https://github.com/LukasKH/tutortop/compare/v0.2.13...v0.2.14) (2026-12-03)
 
 

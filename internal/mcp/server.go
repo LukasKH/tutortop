@@ -170,7 +170,7 @@ func (s *Server) ForgetWriters(wsID string) {
 // newServer builds one thread's server with the tools of its kind.
 func (s *Server) newServer(w *workspace.Workspace, thread workspace.Thread, writerGen uint64, ui UI) *mcpsdk.Server {
 	t := &threadTools{w: w, thread: thread, writerGen: writerGen, ui: ui, runner: s.runner, links: s.links}
-	srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: Name, Version: "0.2.14"}, nil) // x-release-please-version
+	srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: Name, Version: "0.2.15"}, nil) // x-release-please-version
 	for _, tool := range toolsFor(thread.Kind) {
 		tool.add(srv, t)
 	}
